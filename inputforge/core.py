@@ -7,7 +7,7 @@ import time
 
 BUTTONS = ("A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "Back", "Start",
            "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left Up", "Left Down",
-           "Left Left", "Left Right")
+           "Left Left", "Left Right", "Guide", "Touchpad")
 from .keydefs import KEYS, TARGETS, MODIFIERS
 MODES = ("hold", "toggle", "turbo", "long", "double")
 def split_targets(value):

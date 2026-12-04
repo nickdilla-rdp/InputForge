@@ -15,3 +15,5 @@ InputForge: MIT, см. LICENSE. GUI использует Qt for Python (PySide6 
 Сборочный инструмент PyInstaller имеет собственную лицензию GPL с исключением для упакованных приложений. Python — PSF License. Pillow используется только как вспомогательный инструмент сборки.
 
 TLS: truststore 0.10.5 (MIT, https://github.com/sethmlarson/truststore), certifi 2026.11.20 (MPL-2.0, https://github.com/certifi/python-certifi).
+
+SDL2 2.32.10 (zlib, https://github.com/libsdl-org/SDL/tree/release-2.32.10), DLL из pysdl2-dll 2.32.10 (https://pypi.org/project/pysdl2-dll/2.32.10/). Текст лицензии SDL2 — SDL2.txt.

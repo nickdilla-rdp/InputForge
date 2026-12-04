@@ -17,13 +17,18 @@ from . import __version__, updater
 from .core import Profile, Binding, BUTTONS, TARGETS, Engine, State, curve, split_targets
 from .keypicker import KeyPicker, icon, summary, compact_name
 from .profiles import Library
-from .windows import XInput, SendOutput
+from .windows import SendOutput
+from .controllers import Controllers
+from .calibration import Calibration
+from .padart import PS_POS, draw_ps
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 BG="#101415"; PANEL="#191f21"; MUTED="#a1b0b1"; FG="#f1f7f5"; ACCENT="#79e6ce"; LINE="#344043"
 NAMES={"D-pad Up":"Крестовина ↑","D-pad Down":"Крестовина ↓","D-pad Left":"Крестовина ←","D-pad Right":"Крестовина →",
        "Left Up":"Левый стик ↑","Left Down":"Левый стик ↓","Left Left":"Левый стик ←","Left Right":"Левый стик →",
-       "LS":"Нажатие левого стика","RS":"Нажатие правого стика","Back":"Назад","Start":"Меню"}
+       "LS":"Нажатие левого стика","RS":"Нажатие правого стика","Back":"Назад","Start":"Меню","Guide":"Центральная кнопка","Touchpad":"Нажатие тачпада"}
+PS_NAMES={"A":"Крест ×","B":"Круг ○","X":"Квадрат □","Y":"Треугольник △","LB":"L1","RB":"R1","LT":"L2","RT":"R2","LS":"L3","RS":"R3","Back":"Share","Start":"Options","Guide":"PS","Touchpad":"Тачпад"}
+PS_COMPACT={"A":"×","B":"○","X":"□","Y":"△","LB":"L1","RB":"R1","LT":"L2","RT":"R2","LS":"L3","RS":"R3","Back":"Share","Start":"Options","Guide":"PS","Touchpad":"Тачпад"}
 OUT={"Mouse1":"ЛКМ","Mouse2":"ПКМ","Mouse3":"СКМ","Space":"Пробел"}
 MODES={"hold":("Удержание","Действует, пока нажата кнопка."),
        "toggle":("Переключение","Нажмите снова, чтобы выключить."),
@@ -133,10 +138,12 @@ class Combo(QComboBox):
         menu=QMenu(self);menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground,False);menu.setMinimumWidth(self.width())
         actions={}
         for i in range(self.count()):
-            item=menu.addAction(self.itemText(i));item.setCheckable(True);item.setChecked(i==self.currentIndex());actions[item]=i
-        if self.currentIndex()>=0:menu.setActiveAction(next(a for a,i in actions.items() if i==self.currentIndex()))
+            item=menu.addAction(self.itemText(i));item.setCheckable(True);item.setChecked(i==self.currentIndex());actions[item]=(i,self.itemData(i))
+        if self.currentIndex()>=0:menu.setActiveAction(next(a for a,(i,_) in actions.items() if i==self.currentIndex()))
         chosen=menu.exec(self.mapToGlobal(QPoint(0,self.height()+2)))
-        if chosen in actions:self.setCurrentIndex(actions[chosen])
+        if chosen in actions:
+            index,data=actions[chosen];target=self.findData(data) if data is not None else index
+            if 0<=target<self.count():self.setCurrentIndex(target)
         menu.deleteLater()
     def paintEvent(self,event):
         super().paintEvent(event)
@@ -159,12 +166,13 @@ class Controller(QWidget):
         glow=QRadialGradient(w/2,h*.48,max(w,h)*.58);glow.setColorAt(0,QColor("#24413e"));glow.setColorAt(1,QColor("#191f21"))
         p.fillRect(self.rect(),glow)
         iw=min(w-24,(h-16)*1.5);ih=iw/1.5;left=(w-iw)/2;top=(h-ih)/2
-        p.drawPixmap(QRectF(left,top,iw,ih),self.pix,QRectF(self.pix.rect()))
+        if self.host.family=="ps":draw_ps(p,left,top,iw,ih)
+        else:p.drawPixmap(QRectF(left,top,iw,ih),self.pix,QRectF(self.pix.rect()))
         held=set((self.host.state or State()).buttons)
         for k,v in zip(("LT","RT"),(self.host.state or State()).triggers):
             if v>.45:held.add(k)
         self.points={}
-        for key,(x,y) in self.POS.items():
+        for key,(x,y) in (PS_POS if self.host.family=="ps" else self.POS).items():
             pt=QPointF(left+iw*x,top+ih*y);self.points[key]=pt
             active=key==self.host.selected;hover=key==self.hovered;down=key in held
             radius=max(5.5,min(11,iw*.019))
@@ -182,7 +190,7 @@ class Controller(QWidget):
     def mouseMoveEvent(self,e):
         k=self.target(e.position());self.setCursor(Qt.CursorShape.PointingHandCursor if k else Qt.CursorShape.ArrowCursor)
         if k!=self.hovered:
-            self.hovered=k;self.setToolTip(f"{name(k)} → {output(self.host.binding(k).target)}" if k else "");self.update()
+            self.hovered=k;self.setToolTip(f"{self.host.pad_name(k)} → {output(self.host.binding(k).target)}" if k else "");self.update()
     def leaveEvent(self,e):self.hovered=None;self.update()
     def mousePressEvent(self,e):
         k=self.target(e.position())
@@ -211,8 +219,7 @@ class App(QMainWindow):
             self.library=Library(self.directory/"recovery")
         self.profile=copy.deepcopy(self.library.items[self.library.active]);self.selected="A";self.syncing=False;self.dirty=False
         self.state=None;self.engine=None;self.running=False;self.events=queue.Queue();self.update_busy=False;self.last_visual=0
-        try:self.input=XInput()
-        except OSError:self.input=None
+        self.input=Controllers(self.directory);self.family="generic";self.devices=[];self.last_scan=0.;self.selected_device=None
         self.setWindowTitle(f"InputForge · Студия управления — {__version__}");self.setWindowIcon(QIcon(str(ASSETS/"inputforge.ico")))
         screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1360,screen.width()-38),min(840,screen.height()-50));self.setMinimumSize(850,610)
         root=QWidget();self.setCentralWidget(root);shell=layout(root,0,0,True)
@@ -228,11 +235,11 @@ class App(QMainWindow):
         self.run_btn=button("Активировать",self.toggle,"primary");top.addWidget(self.run_btn);m.addLayout(top)
         bar=QFrame();bar.setObjectName("soft");bl=layout(bar,10,10,True);bl.addWidget(label("Профиль","eyebrow"))
         self.profile_combo=Combo();self.profile_combo.setMinimumWidth(115);self.profile_combo.currentIndexChanged.connect(self.switch_profile);bl.addWidget(self.profile_combo,1)
-        bl.addWidget(label("Устройство","eyebrow"));self.slot=Combo();self.slot.addItems([f"XInput · {i+1}" for i in range(4)]);self.slot.currentIndexChanged.connect(self.slot_changed);bl.addWidget(self.slot)
+        bl.addWidget(label("Устройство","eyebrow"));self.slot=Combo();self.slot.addItem("Нет контроллеров",None);self.slot.setMinimumWidth(145);self.slot.setMaximumWidth(300);self.slot.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.slot.setMinimumContentsLength(14);self.slot.currentIndexChanged.connect(self.slot_changed);bl.addWidget(self.slot,1)
         self.connection=label("Не подключён","muted");bl.addWidget(self.connection);m.addWidget(bar)
         m.addWidget(self.pages,1);self.note=label(self.load_error or "Подключите геймпад или настройте профиль заранее.","muted",True);m.addWidget(self.note)
         self.build_mapping();self.build_sticks();self.build_profiles();self.build_monitor();self.build_settings()
-        self.refresh_profiles();self.populate();self.show_page(0)
+        self.refresh_profiles();self.populate();self.show_page(0);self.refresh_devices()
         for key in ("F8","Esc"):
             short=QShortcut(QKeySequence(key),self);short.activated.connect(self.stop)
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(8)
@@ -240,17 +247,20 @@ class App(QMainWindow):
     def show_page(self,i):
         self.pages.setCurrentIndex(i);self.page_title.setText(("Раскладка","Стики и мышь","Мои профили","Диагностика","Настройки")[i])
         for k,b in self.nav.items():b.setChecked(k==i)
+    def pad_name(self,key):return PS_NAMES.get(key,name(key)) if self.family=="ps" else name(key)
+    def pad_compact(self,key):return PS_COMPACT.get(key,self.compact.get(key,key)) if self.family=="ps" else self.compact.get(key,key)
+    def pad_icon(self,key):return icon(key,"ps" if self.family=="ps" else "pad")
     def binding(self,key):return self.profile.bindings.get(key,Binding())
     def build_mapping(self):
         p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
-        w,c=card(14);l.addWidget(w,3);c.addWidget(label("Ваш контроллер","heading"));c.addWidget(label("Выберите кнопку на изображении или в списке.","muted",True))
+        w,c=card(14);l.addWidget(w,3);self.pad_heading=label("Ваш контроллер","heading");c.addWidget(self.pad_heading);c.addWidget(label("Выберите кнопку на изображении или в списке.","muted",True))
         self.diagram=Controller(self);c.addWidget(self.diagram,1)
         self.chips={};grid=QGridLayout();grid.setSpacing(5)
-        order=("LT","LB","RT","RB","X","Y","A","B","LS","RS","Start","Back","D-pad Up","D-pad Down","D-pad Left","D-pad Right","Left Up","Left Down","Left Left","Left Right")
-        compact={"D-pad Up":"Крест ↑","D-pad Down":"Крест ↓","D-pad Left":"Крест ←","D-pad Right":"Крест →","Left Up":"Стик ↑","Left Down":"Стик ↓","Left Left":"Стик ←","Left Right":"Стик →","Start":"Меню","Back":"Назад"}
+        order=("LT","LB","RT","RB","X","Y","A","B","LS","RS","Start","Back","D-pad Up","D-pad Down","D-pad Left","D-pad Right","Left Up","Left Down","Left Left","Left Right","Guide","Touchpad")
+        compact={"D-pad Up":"Крест ↑","D-pad Down":"Крест ↓","D-pad Left":"Крест ←","D-pad Right":"Крест →","Left Up":"Стик ↑","Left Down":"Стик ↓","Left Left":"Стик ←","Left Right":"Стик →","Start":"Меню","Back":"Назад","Guide":"Guide","Touchpad":"Тачпад"}
         self.compact=compact
         for i,k in enumerate(order):
-            b=button(k,lambda checked=False,k=k:self.select(k),"chip",True);b.setIcon(icon(k,"pad"));b.setIconSize(QSize(24,18));grid.addWidget(b,i//4,i%4);self.chips[k]=b
+            b=button(k,lambda checked=False,k=k:self.select(k),"chip",True);b.setIcon(self.pad_icon(k));b.setIconSize(QSize(24,18));grid.addWidget(b,i//4,i%4);self.chips[k]=b
         c.addLayout(grid)
         w,e=card(16);w.setMinimumWidth(245);w.setMaximumWidth(330);l.addWidget(w,2)
         e.addWidget(label("Назначение","eyebrow"));source=row(6);self.selected_icon=QLabel();source.addWidget(self.selected_icon);self.selected_title=label("A","title",True);source.addWidget(self.selected_title,1);e.addLayout(source)
@@ -283,13 +293,13 @@ class App(QMainWindow):
             widget=item.widget()
             if widget:widget.hide();widget.deleteLater()
         for k in keys[:5]:
-            w=QLabel();w.setPixmap(icon(k).pixmap(QSize(40,30)));w.setToolTip(compact_name(k));self.target_icons.addWidget(w)
+            w=QLabel();w.setPixmap(icon(k).pixmap(QSize(40,30)));w.setToolTip(compact_name(k));self.target_icons.addWidget(w);w.show()
         if len(keys)>5:self.target_icons.addWidget(label(f"+{len(keys)-5}","muted"))
         if not keys:self.target_icons.addWidget(label("—","muted"))
         self.target_icons.addStretch()
     def select(self,k):
         if k not in BUTTONS:return
-        self.selected=k;self.syncing=True;b=self.binding(k);self.selected_title.setText(name(k));self.selected_icon.setPixmap(icon(k,"pad").pixmap(QSize(44,34)));self.target_value=b.target;self.render_target()
+        self.selected=k;self.syncing=True;b=self.binding(k);self.selected_title.setText(self.pad_name(k));self.selected_icon.setPixmap(self.pad_icon(k).pixmap(QSize(44,34)));self.target_value=b.target;self.render_target()
         self.mode.setCurrentIndex(self.mode.findData(b.mode));self.delay.setValue(b.delay_ms);self.syncing=False
         self.sync_editor();self.refresh_chips()
     def sync_editor(self):
@@ -307,8 +317,8 @@ class App(QMainWindow):
         if b!=previous:self.changed()
     def refresh_chips(self):
         for k,b in self.chips.items():
-            t=output(self.binding(k).target);short=t if len(t)<9 else t[:7]+"…";b.setText(f"{self.compact.get(k,k)}  ·  {short if self.binding(k).target else '—'}");b.setChecked(k==self.selected)
-            b.setToolTip(f"{name(k)} → {t}")
+            t=output(self.binding(k).target);short=t if len(t)<9 else t[:7]+"…";b.setText(f"{self.pad_compact(k)}  ·  {short if self.binding(k).target else '—'}");b.setChecked(k==self.selected)
+            b.setToolTip(f"{self.pad_name(k)} → {t}");b.setIcon(self.pad_icon(k))
         self.diagram.update();self.valid.setText("Назначено: "+output(self.binding(self.selected).target) if self.binding(self.selected).target else "Кнопка не назначена")
     def changed(self):
         self.dirty=True
@@ -401,7 +411,11 @@ class App(QMainWindow):
             self.stop();n=self.profile.name;self.profile=Profile.default();self.profile.name=n;self.populate();self.changed()
     def build_monitor(self):
         p=QWidget();l=layout(p);self.pages.addWidget(p);w,c=card();l.addWidget(w)
-        c.addWidget(label("Проверка устройства","heading"));self.live=label("Контроллер не подключён","muted",True);c.addWidget(self.live)
+        c.addWidget(label("Проверка устройства","heading"));self.device_info=label("Подключите геймпад по USB или Bluetooth.","accent",True);c.addWidget(self.device_info)
+        self.live=label("Контроллер не подключён","muted",True);c.addWidget(self.live)
+        self.raw_live=label("","muted",True);c.addWidget(self.raw_live)
+        buttons=row();self.scan_btn=button("Обновить список",self.refresh_devices);buttons.addWidget(self.scan_btn)
+        self.calibrate_btn=button("Настроить кнопки и оси…",self.calibrate);self.calibrate_btn.setVisible(False);buttons.addWidget(self.calibrate_btn);buttons.addStretch();c.addLayout(buttons)
         plots=row();self.monitors=[]
         for side,t in (("left","Левый стик"),("right","Правый стик")):
             box=QWidget();v=layout(box);v.addWidget(label(t,"eyebrow"));plot=StickPlot(self,side);self.monitors.append(plot);v.addWidget(plot,1);plots.addWidget(box,1)
@@ -410,15 +424,51 @@ class App(QMainWindow):
         p=QWidget();l=layout(p);self.pages.addWidget(p);w,c=card();l.addWidget(w)
         c.addWidget(label("Обновления InputForge","heading"));c.addWidget(label(f"Установленная версия: {__version__}. Обновления загружаются из официального GitHub, профили сохраняются.","muted",True))
         self.update_btn=button("Проверить обновления",self.check_update,"primary");c.addWidget(self.update_btn)
-        c.addSpacing(16);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Пока поддерживаются XInput-контроллеры и вывод клавиатуры и мыши.","muted",True))
+        c.addSpacing(16);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Поддержка SDL2 (включая PlayStation, Xbox и совместимые HID-геймпады), резерв WinMM/XInput. Вывод клавиатуры и мыши.","muted",True))
         c.addWidget(button("Открыть релизы в браузере",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/releases")));c.addWidget(button("Открыть страницу проекта",lambda:webbrowser.open(f"https://github.com/{updater.REPO}")));c.addWidget(button("Лицензии и исходный код Qt",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/blob/main/licenses/NOTICE.md")));c.addStretch()
-    def slot_changed(self,*_):self.stop()
+    def refresh_devices(self,*_):
+        self.last_scan=time.monotonic()
+        try:devices=self.input.scan()
+        except (OSError,ValueError) as exc:self.note.setText("Не удалось обнаружить устройства: "+str(exc));return
+        if devices==self.devices:return
+        old=self.slot.currentData();self.devices=devices
+        self.slot.blockSignals(True);self.slot.clear()
+        if devices:
+            for d in devices:self.slot.addItem(d.caption,d.id)
+            index=self.slot.findData(old);self.slot.setCurrentIndex(index if index>=0 else 0)
+        else:self.slot.addItem("Нет контроллеров",None)
+        self.slot.blockSignals(False)
+        if self.slot.currentData()!=old or self.selected_device!=self.input.get(self.slot.currentData()):self.slot_changed()
+    def slot_changed(self,*_):
+        self.stop();self.selected_device=self.input.get(self.slot.currentData());self.family=self.selected_device.family if self.selected_device else "generic"
+        self.state=None
+        d=self.selected_device
+        self.connection.setText("● Подключён" if d else "○ Не подключён")
+        self.connection.setStyleSheet(f"color:{ACCENT if d else MUTED}")
+        self.pad_heading.setText("Контроллер · PlayStation" if self.family=="ps" else "Ваш контроллер")
+        self.device_info.setText(f"{d.name} · {d.backend} · "+("Стандартная раскладка" if d.mapped else "Настраиваемая раскладка") if d else "Подключите геймпад по USB или Bluetooth.")
+        self.calibrate_btn.setVisible(bool(d and not d.mapped))
+        self.raw_live.setText("")
+        self.select(self.selected)
+        self.diagram.update()
+        if d:self.note.setText("Контроллер обнаружен. Проверьте кнопки в разделе «Диагностика»." if d.mapped else "Контроллер обнаружен. Если кнопки или оси перепутаны, настройте их в «Диагностике».")
+    def calibrate(self,*_):
+        d=self.selected_device
+        if not d or d.mapped:return
+        self.stop();dialog=Calibration(self,d,Combo)
+        if dialog.exec():
+            try:self.input.layouts.save(d,dialog.layout_value());self.note.setText("Соответствие кнопок и осей сохранено.")
+            except (OSError,ValueError) as exc:QMessageBox.warning(self,"Настройка устройства",str(exc))
+        dialog.deleteLater()
     def toggle(self,*_):
         if self.running:self.stop();return
         if not self.save():return
         try:
             if self.engine:self.engine.reset();self.engine=None
-            if not self.input or self.input.read(self.slot.currentIndex()) is None:raise OSError("Подключите совместимый геймпад и выберите его слот (1–4).")
+            state=self.input.read(self.slot.currentData())
+            if state is None:raise OSError("Подключите контроллер и выберите его в списке.")
+            if self.selected_device and not self.selected_device.mapped and self.profile.mouse_enabled and max(abs(v) for v in state.right)>.75:
+                raise OSError("Правый стик сильно отклонён. Отпустите его или проверьте соответствие осей в «Диагностике».")
             self.engine=Engine(SendOutput(),copy.deepcopy(self.profile));self.running=True;self.run_btn.setText("Остановить")
             self.note.setText("Раскладка активна. F8 или Esc в окне программы останавливают ввод.")
         except Exception as exc:QMessageBox.information(self,"Не удалось активировать",str(exc))
@@ -430,19 +480,29 @@ class App(QMainWindow):
             self.engine=None;self.note.setText("Раскладка остановлена.")
     def tick(self):
         try:
-            state=self.input.read(self.slot.currentIndex()) if self.input else None
+            now=time.monotonic()
+            if now-self.last_scan>=.75:self.refresh_devices()
+            else:self.input.pump()
+            state=self.input.read(self.slot.currentData())
             if state is None and self.running:self.stop();self.note.setText("Контроллер отключился. Раскладка остановлена.")
             elif self.running:self.engine.tick(state)
-            now=time.monotonic()
             if now-self.last_visual<.035:return
             self.last_visual=now
-            if state==self.state:return
-            self.state=state;self.connection.setText("● Подключён" if state else "○ Не подключён")
-            self.connection.setStyleSheet(f"color:{ACCENT if state else MUTED}")
-            self.diagram.update();self.stick.update()
-            for p in self.monitors:p.update()
-            self.live.setText(("Нажатые кнопки: "+(", ".join(sorted(state.buttons)) or "—")+f"   ·   Триггеры: {state.triggers[0]:.2f} / {state.triggers[1]:.2f}") if state else "Контроллер не подключён. Подключите устройство и выберите слот.")
-        except OSError as exc:self.stop();self.note.setText(str(exc))
+            if state!=self.state:
+                self.state=state;self.connection.setText("● Подключён" if state else "○ Не подключён")
+                self.connection.setStyleSheet(f"color:{ACCENT if state else MUTED}")
+                self.diagram.update();self.stick.update()
+                for p in self.monitors:p.update()
+                self.live.setText(("Нажатые кнопки: "+(", ".join(self.pad_name(k) for k in sorted(state.buttons)) or "—")+f"   ·   Триггеры: {state.triggers[0]:.2f} / {state.triggers[1]:.2f}") if state else "Контроллер не подключён. Подключите устройство и выберите его в списке.")
+            if self.pages.currentIndex()==3 and self.selected_device:
+                d=self.selected_device
+                raw=self.input.raw(d.id)
+                if raw:
+                    keys=", ".join(str(i+1) for i in sorted(raw.buttons)) or "—"
+                    axes="  ".join(f"{i+1}: {x:+.2f}" for i,x in enumerate(raw.axes))
+                    self.raw_live.setText(f"Физические кнопки: {keys}  ·  Оси: {axes}  ·  POV: {', '.join(map(str,raw.hats)) or '—'}")
+                else:self.raw_live.setText("")
+        except (OSError,ValueError) as exc:self.stop();self.note.setText(str(exc))
     def check_update(self,*_):
         if self.update_busy:return
         self.update_busy=True;self.update_btn.setEnabled(False);self.update_btn.setText("Проверяем…")
@@ -485,7 +545,7 @@ class App(QMainWindow):
         if self.dirty and not self.smoke:
             choice=QMessageBox.question(self,"Сохранить изменения?","Сохранить текущий профиль перед закрытием?",QMessageBox.StandardButton.Save|QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel)
             if choice==QMessageBox.StandardButton.Cancel or (choice==QMessageBox.StandardButton.Save and not self.save()):event.ignore();return
-        self.stop();self.timer.stop();self.event_timer.stop();event.accept()
+        self.stop();self.timer.stop();self.event_timer.stop();self.input.close();event.accept()
 
 def main():
     if "--network-test" in sys.argv:
@@ -524,6 +584,7 @@ def main():
     if smoke:
         def exercise():
             try:
+                assert win.input.sdl is not None,win.input.error
                 win.select("RT");win.set_target("Mouse1");assert win.binding("RT").target=="Mouse1"
                 for page in range(1,5):win.show_page(page);app.processEvents()
                 win.show_page(0);win.select("A");app.processEvents()
@@ -540,6 +601,34 @@ def main():
                 if "--screenshot" in sys.argv:
                     assert win.grab().save(sys.argv[sys.argv.index("--screenshot")+1])
                 assert not win.diagram.pix.isNull(),"Изображение контроллера не загрузилось"
+                # Проверяем полный путь SDL2 -> список -> физические нажатия -> UI
+                # без внешнего оборудования. Снимок PS показывает тестовую схему.
+                import ctypes as c
+                from dataclasses import replace
+                sdl=win.input.sdl
+                attach=sdl.lib.SDL_JoystickAttachVirtual;attach.argtypes=[c.c_int]*4;attach.restype=c.c_int
+                detach=sdl.lib.SDL_JoystickDetachVirtual;detach.argtypes=[c.c_int];detach.restype=c.c_int
+                press=sdl.lib.SDL_JoystickSetVirtualButton;press.argtypes=[c.c_void_p,c.c_int,c.c_uint8];press.restype=c.c_int
+                index=attach(0,6,14,1);assert index>=0
+                try:
+                    key=f"sdl:{sdl.JoystickGetDeviceInstanceID(index)}"
+                    win.refresh_devices();assert win.slot.findData(key)>=0
+                    win.slot.setCurrentIndex(win.slot.findData(key));assert win.selected_device.id==key
+                    d,joy,pad=sdl.opened[key];assert press(joy,1,1)==0;sdl.pump()
+                    raw=win.input.raw(key);assert 1 in raw.buttons
+                    # Имитируем название китайского контроллера для проверки оформления.
+                    ps=replace(d,name="Wireless Controller (тест)",family="ps")
+                    sdl.opened[key]=(ps,joy,pad);win.refresh_devices();win.slot.setCurrentIndex(win.slot.findData(key))
+                    win.slot_changed();assert win.family=="ps";assert "A" in win.input.read(key).buttons
+                    win.tick();win.select("A");app.processEvents()
+                    if "--screenshot" in sys.argv:
+                        assert win.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-playstation.png")))
+                    dialog=Calibration(win,ps,Combo);dialog.show();app.processEvents();assert dialog.layout_value().buttons["A"]==1
+                    dialog.close();shiboken6.delete(dialog);app.processEvents()
+                finally:
+                    detach(index);win.refresh_devices();app.processEvents()
+                assert win.slot.findData(key)<0
+                win.select("A");app.processEvents()
                 def close_popup():
                     popup=QApplication.activePopupWidget() or next((w for w in QApplication.topLevelWidgets() if isinstance(w,QMenu) and w.isVisible()),None)
                     if popup:

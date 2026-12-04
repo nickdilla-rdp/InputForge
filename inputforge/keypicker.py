@@ -30,16 +30,16 @@ def icon(key,device="target"):
         p.drawText(rect,Qt.AlignmentFlag.AlignCenter,t)
     def line(a,b,c,d,color=INK,width=1.5):
         p.setPen(QPen(QColor(color),width,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap));p.drawLine(QPointF(a,b),QPointF(c,d))
-    if device=="pad":
+    if device in ("pad","ps"):
         if key in ("A","B","X","Y"):
             color={"A":"#79e6a4","B":"#ff8585","X":"#8abfff","Y":"#f9dc84"}[key]
-            p.setPen(QPen(QColor(color),1.5));p.setBrush(QColor("#263234"));p.drawEllipse(QRectF(10,3,28,28));glyph(key,rect,color,15)
+            p.setPen(QPen(QColor(color),1.5));p.setBrush(QColor("#263234"));p.drawEllipse(QRectF(10,3,28,28));glyph({"A":"×","B":"○","X":"□","Y":"△"}[key] if device=="ps" else key,rect,color,15)
         elif key.startswith("D-pad") or key.startswith("Left"):
             p.drawRoundedRect(QRectF(8,2,32,32),8,8);glyph({"Up":"↑","Down":"↓","Left":"←","Right":"→"}[key.split()[-1]],rect,INK,19)
         elif key in ("LS","RS"):
             p.drawEllipse(QRectF(9,3,30,30));p.drawEllipse(QRectF(13,7,22,22));glyph(key,rect,INK,10)
         else:
-            p.drawRoundedRect(rect,6,6);glyph({"Start":"☰","Back":"▣"}.get(key,key),rect,INK,12)
+            p.drawRoundedRect(rect,6,6);glyph(({"LT":"L2","RT":"R2","LB":"L1","RB":"R1","Start":"Options","Back":"Share","Guide":"PS","Touchpad":"▭"} if device=="ps" else {"Start":"☰","Back":"▣","Guide":"●","Touchpad":"▭"}).get(key,key),rect,INK,9 if key in ("Start","Back") and device=="ps" else 12)
     elif key in MOUSE:
         # Изображение корпуса, разделённых кнопок и выделенной зоны нажатия.
         body=QRectF(13,2,22,32);p.drawRoundedRect(body,11,11)

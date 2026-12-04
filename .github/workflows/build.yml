@@ -29,9 +29,10 @@ jobs:
             InputForge-preview.png
             InputForge-keypicker.png
             InputForge-menu.png
+            InputForge-playstation.png
           if-no-files-found: error
       - name: Сборка переносимой версии
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name InputForge --icon assets/inputforge.ico --add-data "assets/inputforge.ico;assets" --add-data "assets/controller.webp;assets" --add-data "licenses;licenses" launch.py
+        run: python build_windows.py
       - name: Сборка установщика
         shell: pwsh
         run: |
@@ -108,7 +109,7 @@ jobs:
           gh release create "$TAG" InputForge.exe InputForge-Setup-*-x64.exe SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "InputForge $TAG — предварительная версия" \
-            --notes "Бесплатная предварительная версия для Windows 10/11 x64. Визуальный редактор сочетаний, 171 назначение клавиатуры и мыши, русские диалоги, исправление выпадающих списков и защищённых HTTPS-обновлений, встроенный механизм обновления, установщик с выбором папки. Поддержка XInput → клавиатура и мышь. Виртуальный контроллер пока не реализован. Пройдены автоматические тесты и проверка установки на Windows. Совместимость с реальным оборудованием требует тестирования. Файлы пока не имеют цифровой подписи; скачивайте только из данного репозитория. SHA256SUMS.txt содержит контрольные суммы."
+            --notes "Бесплатная предварительная версия для Windows 10/11 x64. Визуальный редактор сочетаний, 171 назначение клавиатуры и мыши, русские диалоги, исправление выпадающих списков и защищённых HTTPS-обновлений, встроенный механизм обновления, установщик с выбором папки. Поддержка SDL2/HID, WinMM и XInput → клавиатура и мышь, автоматический выбор устройства, раскладка PlayStation и настройка нестандартных кнопок/осей. Виртуальный контроллер пока не реализован. Пройдены автоматические тесты и проверка установки на Windows. Совместимость с реальным оборудованием требует тестирования. Файлы пока не имеют цифровой подписи; скачивайте только из данного репозитория. SHA256SUMS.txt содержит контрольные суммы."
   verify-update:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: release
