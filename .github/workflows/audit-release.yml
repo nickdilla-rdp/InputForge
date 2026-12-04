@@ -43,7 +43,7 @@ jobs:
             Write-Host "$name SHA256 $actual"
           }
           Get-AuthenticodeSignature $driver | Select-Object Status,StatusMessage,SignerCertificate | Format-List
-      - name: Проверка файлов Microsoft Defender без запуска
+      - name: Проверка файлов Microsoft Defender без запуска и с учётом исключений
         if: always()
         shell: pwsh
         run: |
@@ -59,7 +59,10 @@ jobs:
           if ($files.Count -ne 3) { Write-Warning "Неполная загрузка файлов"; $failed=$true }
           foreach ($f in $files) {
             Write-Host "Проверка: $($f.FullName)"
-            $output = & $scanner -Scan -ScanType 3 -File $f.FullName 2>&1
+            # Документированный forensic-анализ: проверять исключённые файлы и
+            # архивы, выводить обнаружения в stdout, не запускать образец.
+            # https://learn.microsoft.com/en-us/defender-endpoint/command-line-arguments-microsoft-defender-antivirus
+            $output = & $scanner -Scan -ScanType 3 -File $f.FullName -DisableRemediation 2>&1
             $code=$LASTEXITCODE
             $output | ForEach-Object { Write-Host $_ }
             Write-Host "Код сканирования: $code; файл остался: $(Test-Path $f.FullName)"
