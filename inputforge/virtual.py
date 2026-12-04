@@ -6,6 +6,7 @@
 import copy
 import ctypes as c
 import sys
+import time
 from pathlib import Path
 from .core import Binding, Engine, State, clamp, source_buttons, VIRTUAL_BUTTONS
 from .windows import MASKS
@@ -15,6 +16,13 @@ DRIVER_URL="https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0"
 DIGITAL=tuple(k for k in VIRTUAL_BUTTONS if k not in ("LT","RT") and not k.startswith(("Left ","Right ")))
 XBOX_MASK={name:mask for mask,name in MASKS.items()}|{"Guide":0x0400}
 DS4_MASK={"X":1<<4,"A":1<<5,"B":1<<6,"Y":1<<7,"LB":1<<8,"RB":1<<9,"LT":1<<10,"RT":1<<11,"Back":1<<12,"Start":1<<13,"LS":1<<14,"RS":1<<15}
+
+class Lightbar(c.Structure):
+    _fields_=[("r",c.c_uint8),("g",c.c_uint8),("b",c.c_uint8)]
+
+def callback_type(kind):
+    convention=getattr(c,"WINFUNCTYPE",c.CFUNCTYPE)
+    return convention(None,c.c_void_p,c.c_void_p,c.c_uint8,c.c_uint8,c.c_uint8 if kind=="xbox" else Lightbar,c.c_void_p)
 
 class XUSBReport(c.Structure):
     _fields_=[("buttons",c.c_uint16),("lt",c.c_uint8),("rt",c.c_uint8),("lx",c.c_int16),("ly",c.c_int16),("rx",c.c_int16),("ry",c.c_int16)]
@@ -61,12 +69,18 @@ def load_client():
     }
     for n,(ret,args) in specs.items():
         f=getattr(lib,"vigem_"+n);f.restype=ret;f.argtypes=args
+    for kind,prefix in (("xbox","x360"),("ds4","ds4")):
+        register=getattr(lib,"vigem_target_"+prefix+"_register_notification",None)
+        unregister=getattr(lib,"vigem_target_"+prefix+"_unregister_notification",None)
+        if register and unregister:
+            register.argtypes=[c.c_void_p,c.c_void_p,callback_type(kind),c.c_void_p];register.restype=c.c_uint32
+            unregister.argtypes=[c.c_void_p];unregister.restype=None
     return lib
 
 class VirtualDevice:
     def __init__(self,kind,lib=None):
         if kind not in ("xbox","ds4"):raise ValueError("Тип виртуального контроллера")
-        self.kind=kind;self.lib=lib or load_client();self.client=None;self.target=None;self.connected=False;self.added=False
+        self.kind=kind;self.lib=lib or load_client();self.client=None;self.target=None;self.connected=False;self.added=False;self.feedback_state=(0,0,None);self.callback=None;self.registered=False
         try:
             self.client=self.lib.vigem_alloc()
             if not self.client:raise OSError("Не удалось создать клиент виртуального контроллера")
@@ -77,21 +91,36 @@ class VirtualDevice:
             if not self.target:raise OSError("Не удалось создать виртуальный контроллер")
             code=self.lib.vigem_target_add(self.client,self.target)
             if code!=SUCCESS:raise OSError(f"Ошибка подключения виртуального контроллера: 0x{code:08X}")
-            self.added=True;self.last=None;self.send(State())
+            self.added=True;self.last=None;self.last_send=0.;self.send(State())
+            # Callback only writes a small immutable tuple. SDL/UI calls stay on the Qt thread.
+            if lib is None:
+                prefix="x360" if kind=="xbox" else "ds4"
+                register=getattr(self.lib,"vigem_target_"+prefix+"_register_notification",None)
+                if register:
+                    def receive(_client,_target,large,small,indicator,_user):
+                        color=(indicator.r,indicator.g,indicator.b) if kind=="ds4" else None
+                        self.feedback_state=(large*257,small*257,color)
+                    self.callback=callback_type(kind)(receive)
+                    self.registered=register(self.client,self.target,self.callback,None)==SUCCESS
+                    if not self.registered:self.callback=None
         except BaseException:
             self.close();raise
     def send(self,state):
         if not self.added:raise OSError("Виртуальный контроллер отключён")
         report=(xbox_report if self.kind=="xbox" else ds4_report)(state)
         payload=bytes(report)
-        if payload==self.last:return
+        if payload==self.last and time.monotonic()-self.last_send<.25:return
         f=self.lib.vigem_target_x360_update if self.kind=="xbox" else self.lib.vigem_target_ds4_update
         code=f(self.client,self.target,report)
         if code!=SUCCESS:raise OSError(f"Виртуальный контроллер: ошибка передачи 0x{code:08X}")
-        self.last=payload
+        self.last=payload;self.last_send=time.monotonic()
     def close(self):
         try:
             if self.added:
+                if self.registered:
+                    prefix="x360" if self.kind=="xbox" else "ds4"
+                    getattr(self.lib,"vigem_target_"+prefix+"_unregister_notification")(self.target)
+                    self.registered=False;self.callback=None
                 try:self.send(State())
                 except OSError:pass
                 self.lib.vigem_target_remove(self.client,self.target)
@@ -121,7 +150,7 @@ class VirtualEngine:
         compiled=copy.deepcopy(profile)
         compiled.bindings={k:Binding("V:"+k) for k in DIGITAL if not (device.kind=="xbox" and k=="Touchpad")}
         compiled.bindings.update(profile.virtual_bindings);compiled.mouse_enabled=False;compiled.gyro_mouse=False;compiled.touch_mouse=False
-        self.engine=Engine(self.keys,compiled,wait_neutral=wait_neutral)
+        self.engine=Engine(self.keys,compiled,wait_neutral=wait_neutral,virtual_layers=True)
         overridden={k for src in profile.virtual_bindings for k in source_buttons(src)}
         self.overridden=overridden
         self.trigger_pass=tuple(k not in overridden for k in ("LT","RT"))
@@ -141,13 +170,16 @@ class VirtualEngine:
         if action or waiting:
             self.output.send(State());return action
         held=self.keys.held
+        overridden=set(self.overridden)|self.engine.layer_consumed
+        if self.engine.active_layer is not None:
+            overridden.update(k for source in self.profile.layers[self.engine.active_layer].virtual_bindings for k in source_buttons(source))
         def axis_pair(prefix,analog):
             def component(value,positive,negative):
                 pos=prefix+" "+positive;neg=prefix+" "+negative
                 if pos in held or neg in held:return float(int(pos in held)-int(neg in held))
-                if (value>0 and pos in self.overridden) or (value<0 and neg in self.overridden):return 0.
+                if (value>0 and pos in overridden) or (value<0 and neg in overridden):return 0.
                 return value
             return component(analog[0],"Right","Left"),component(analog[1],"Up","Down")
         sticks=(axis_pair("Left",state.left),axis_pair("Right",state.right))
-        triggers=tuple(max(float(k in held),state.triggers[i] if self.trigger_pass[i] else 0.) for i,k in enumerate(("LT","RT")))
+        triggers=tuple(max(float(k in held),state.triggers[i] if k not in overridden else 0.) for i,k in enumerate(("LT","RT")))
         self.output.send(State(frozenset(k for k in held if k in DIGITAL),*sticks,triggers))

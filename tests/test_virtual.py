@@ -72,3 +72,14 @@ class VirtualTests(unittest.TestCase):
     def test_reject_invalid_virtual(self):
         for p in (Profile(virtual_bindings={"A":Binding("A")}),Profile(keyboard_input={"A":"WheelUp"}),Profile(output_mode="bad"),Profile(process_names=["C:/game.exe"])):
             with self.assertRaises(ValueError):p.validate()
+
+    def test_virtual_layer_remaps_analog_and_consumes_modifier(self):
+        from inputforge.core import Layer
+        p=Profile(output_mode="xbox",layers=[Layer("L","LB",virtual_bindings={"A":Binding("V:B"),"Right Up":Binding("V:Y")})])
+        d=FakeDevice();e=VirtualEngine(d,p)
+        e.tick(State(frozenset(("LB","A")),right=(0,1)),0)
+        self.assertEqual(d.states[-1].buttons,frozenset(("B","Y")))
+        self.assertEqual(d.states[-1].right,(0,0))
+        e.tick(State(frozenset(("A",)),right=(0,1)),.1)
+        self.assertEqual(d.states[-1].buttons,frozenset(("A",)))
+        self.assertEqual(d.states[-1].right,(0,1))

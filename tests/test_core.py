@@ -142,3 +142,40 @@ class SensorTests(unittest.TestCase):
         e.tick(State(gyro=(0,5,0),touch=(.1,.1)),0)
         e.tick(State(gyro=(0,5,0),touch=(.3,.3)),.03)
         self.assertEqual(out.events,[])
+
+class LayerAndDoubleTests(unittest.TestCase):
+    def test_dual_action_single_tap_and_double(self):
+        o=Output();e=Engine(o,Profile(bindings={"Y":Binding("O",double_target="Alt+Shift")},mouse_enabled=False))
+        e.tick(State(frozenset(("Y",))),0);e.tick(State(),.05);e.tick(State(),.36)
+        self.assertEqual(o.events,[("O",True)])
+        e.tick(State(),.37);self.assertEqual(o.events[-1],("O",False))
+        e.tick(State(frozenset(("Y",))),1);e.tick(State(),1.02);e.tick(State(frozenset(("Y",))),1.1)
+        self.assertEqual(o.events[-2:],[("Alt",True),("Shift",True)])
+        e.tick(State(),1.2);self.assertEqual(o.events[-2:],[("Alt",False),("Shift",False)])
+    def test_hold_layer_overlay_and_release(self):
+        o=Output();e=Engine(o,Profile(bindings={"A":Binding("A"),"B":Binding("B"),"LB":Binding("Q")},layers=[Layer("L","LB",bindings={"A":Binding("R")})]))
+        e.tick(State(frozenset(("A",))),0)
+        e.tick(State(frozenset(("A","LB","B"))),.1)
+        self.assertEqual(e.active_layer,0);self.assertEqual(e.active,{"R","B"})
+        e.tick(State(frozenset(("A","B"))),.2)
+        self.assertEqual(e.active_layer,None);self.assertEqual(e.active,{"A","B"})
+        self.assertNotIn(("Q",True),o.events)
+        e.reset();self.assertFalse(e.active)
+    def test_toggle_layer_roundtrip(self):
+        p=Profile(bindings={"A":Binding("A")},layers=[Layer("L","LB","toggle",{"A":Binding("R")})])
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/"p";p.save(f);self.assertEqual(p,Profile.load(f))
+        o=Output();e=Engine(o,p)
+        for t,keys in enumerate((("LB",),(),("A",),(),("LB",),(),("A",))):e.tick(State(frozenset(keys)),t)
+        self.assertIn(("R",True),o.events);self.assertEqual(e.active,{"A"})
+    def test_curve_points(self):
+        self.assertAlmostEqual(custom_axis(.5,[[0,0],[.5,.8],[1,1]]),.8)
+        self.assertAlmostEqual(custom_axis(-.25,[[0,0],[.5,.8],[1,1]]),-.4)
+
+    def test_alt_tab_repeat_keeps_modifier(self):
+        out=Output();e=Engine(out,Profile(bindings={"B":Binding("Alt+Tab","turbo",repeat_interval_ms=10000,hold_modifiers=True)}))
+        state=State(frozenset(("B",)))
+        e.tick(state,0);e.tick(state,.1);e.tick(state,1)
+        self.assertEqual(out.events,[("Alt",True),("Tab",True),("Tab",False)])
+        e.tick(state,10);e.tick(State(),10.1)
+        self.assertEqual(out.events[-3:],[("Tab",True),("Tab",False),("Alt",False)])

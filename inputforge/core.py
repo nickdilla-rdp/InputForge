@@ -36,9 +36,17 @@ class Binding:
     delay_ms: int = 350
     profile_id: str = ""
     sequence: list = field(default_factory=list)
+    double_target: str = ""
+    repeat_interval_ms: int = 0
+    hold_modifiers: bool = False
     def validate(self):
         if not isinstance(self.target, str) or any(x not in TARGETS and x not in VIRTUAL_TARGETS for x in split_targets(self.target)):
             raise ValueError("Неподдерживаемая клавиша назначения")
+        if type(self.repeat_interval_ms)!=int or not (self.repeat_interval_ms==0 or 100<=self.repeat_interval_ms<=10000) or type(self.hold_modifiers)!=bool:
+            raise ValueError("Интервал турбо: 100–10000 мс")
+        if (self.repeat_interval_ms or self.hold_modifiers) and self.mode!="turbo":raise ValueError("Интервал доступен для турбо")
+        if not isinstance(self.double_target,str) or any(k not in TARGETS and k not in VIRTUAL_TARGETS for k in split_targets(self.double_target)) or (self.double_target and (self.mode!="hold" or self.profile_id or self.sequence)):
+            raise ValueError("Дополнительное двойное нажатие доступно для обычного удержания")
         if not isinstance(self.sequence,list) or len(self.sequence)>32:raise ValueError("Последовательность: до 32 шагов")
         if self.sequence:
             if self.target or self.profile_id or self.mode not in ("hold","long","double"):
@@ -66,6 +74,26 @@ class Binding:
         if type(self.delay_ms) is not int or not 100 <= self.delay_ms <= 1500:
             raise ValueError("Интервал должен быть от 100 до 1500 мс")
 @dataclass
+class Layer:
+    name: str
+    trigger: str
+    mode: str = "hold"
+    bindings: dict = field(default_factory=dict)
+    virtual_bindings: dict = field(default_factory=dict)
+    def validate(self):
+        if not isinstance(self.name,str) or not 1<=len(self.name.strip())<=60 or self.mode not in ("hold","toggle"):
+            raise ValueError("Некорректное имя или режим слоя")
+        if not isinstance(self.trigger,str) or chord_key(source_buttons(self.trigger))!=self.trigger:raise ValueError("Кнопка слоя")
+        for table,virtual in ((self.bindings,False),(self.virtual_bindings,True)):
+            if not isinstance(table,dict):raise ValueError("Назначения слоя")
+            for key,b in table.items():
+                if chord_key(source_buttons(key))!=key or not isinstance(b,Binding):raise ValueError("Вход слоя")
+                b.validate()
+                targets=split_targets(b.target)+split_targets(b.double_target)+tuple(k for step in b.sequence for k in split_targets(step["target"]))
+                if any((k in VIRTUAL_TARGETS)!=virtual for k in targets):raise ValueError("Тип выхода в слое")
+        return self
+
+@dataclass
 class Profile:
     name: str = "Основной"
     bindings: dict = field(default_factory=dict)
@@ -85,8 +113,20 @@ class Profile:
     touch_mouse: bool = False
     gyro_gain: float = 600.
     touch_gain: float = 1500.
+    left_gain: tuple = (1.,1.)
+    right_curve: list = field(default_factory=list)
+    rumble_scale: float = 1.
+    led_color: list = field(default_factory=list)
+    layers: list = field(default_factory=list)
 
     def validate(self):
+        if not isinstance(self.layers,list) or len(self.layers)>8 or any(not isinstance(l,Layer) for l in self.layers):raise ValueError("До восьми слоёв")
+        for l in self.layers:l.validate()
+        if len({l.trigger for l in self.layers})!=len(self.layers):raise ValueError("Кнопки активации слоёв должны различаться")
+        if not isinstance(self.led_color,list) or (self.led_color and (len(self.led_color)!=3 or any(type(v)!=int or not 0<=v<=255 for v in self.led_color))):raise ValueError("Цвет подсветки")
+        if not isinstance(self.left_gain,(tuple,list)) or len(self.left_gain)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or not 0.1<=v<=2 for v in self.left_gain):raise ValueError("Чувствительность левого стика")
+        if not isinstance(self.right_curve,list) or len(self.right_curve)>16 or any(not isinstance(p,(tuple,list)) or len(p)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or not 0<=v<=1 for v in p) for p in self.right_curve):raise ValueError("Кривая отклика")
+        if self.right_curve and (self.right_curve[0]!=[0,0] or self.right_curve[-1]!=[1,1] or any(a[0]>=b[0] for a,b in zip(self.right_curve,self.right_curve[1:]))):raise ValueError("Точки кривой должны идти по возрастанию от 0 до 1")
         if not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 100:
             raise ValueError("Название профиля должно содержать 1–100 символов")
         if not isinstance(self.keyboard_input,dict) or any(k not in BUTTONS or not isinstance(v,str) or any(x not in TARGETS or x.startswith("Wheel") for x in split_targets(v)) for k,v in self.keyboard_input.items()):
@@ -99,13 +139,13 @@ class Profile:
             if not isinstance(name,str) or chord_key(source_buttons(name)) != name or not isinstance(binding, Binding):
                 raise ValueError("Неизвестный вход")
             binding.validate()
-            if self.output_mode=="keyboard" and any(k in VIRTUAL_TARGETS for k in split_targets(binding.target)+tuple(k for step in binding.sequence for k in split_targets(step["target"]))):raise ValueError("Виртуальная кнопка в клавиатурной раскладке")
+            if self.output_mode=="keyboard" and any(k in VIRTUAL_TARGETS for k in split_targets(binding.target)+split_targets(binding.double_target)+tuple(k for step in binding.sequence for k in split_targets(step["target"]))):raise ValueError("Виртуальная кнопка в клавиатурной раскладке")
         for name,binding in self.virtual_bindings.items():
             if not isinstance(name,str) or chord_key(source_buttons(name))!=name or not isinstance(binding,Binding):raise ValueError("Неизвестный виртуальный вход")
             binding.validate()
-            if any(k not in VIRTUAL_TARGETS for k in split_targets(binding.target)+tuple(k for step in binding.sequence for k in split_targets(step["target"]))):raise ValueError("Виртуальный выход принимает только кнопки геймпада")
+            if any(k not in VIRTUAL_TARGETS for k in split_targets(binding.target)+split_targets(binding.double_target)+tuple(k for step in binding.sequence for k in split_targets(step["target"]))):raise ValueError("Виртуальный выход принимает только кнопки геймпада")
         for key, lo, hi in (("deadzone", 0, .95), ("exponent", .25, 4),
-                           ("sensitivity", 20, 3000), ("turbo_hz", 1, 20), ("gyro_gain",50,2000), ("touch_gain",100,3000)):
+                           ("sensitivity", 20, 3000), ("turbo_hz", 1, 20), ("gyro_gain",50,2000), ("touch_gain",100,3000), ("rumble_scale",0,1)):
             n = getattr(self, key)
             if isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n) or not lo <= n <= hi:
                 raise ValueError(f"Некорректное значение: {key}")
@@ -123,8 +163,10 @@ class Profile:
         if not isinstance(data, dict) or data.get("schema") != 1:
             raise ValueError("Неподдерживаемый формат профиля")
         values = {k:v for k,v in data.items() if k != "schema"}
+        if "left_gain" in values:values["left_gain"]=tuple(values["left_gain"])
         values["bindings"] = {k: Binding(**v) for k,v in values.get("bindings", {}).items()}
         values["virtual_bindings"] = {k: Binding(**v) for k,v in values.get("virtual_bindings", {}).items()}
+        values["layers"]=[Layer(**{**l,"bindings":{k:Binding(**b) for k,b in l.get("bindings",{}).items()},"virtual_bindings":{k:Binding(**b) for k,b in l.get("virtual_bindings",{}).items()}}) for l in values.get("layers",[])]
         return cls(**values).validate()
     def save(self, path):
         self.validate()
@@ -158,6 +200,12 @@ def curve(x, y, deadzone, exponent):
         return (0.,0.)
     gain = ((min(length,1.)-deadzone)/(1.-deadzone)) ** exponent / length
     return x*gain,y*gain
+def custom_axis(value,points):
+    if not points:return value
+    x=abs(value)
+    for (a,b),(c,d) in zip(points,points[1:]):
+        if x<=c:return math.copysign(b+(d-b)*(x-a)/(c-a),value)
+    return math.copysign(1.,value)
 def physical_pressed(state, deadzone=.18, previous=()):
     pressed=set(state.buttons)
     for prefix,stick in (("Left",state.left),("Right",state.right)):
@@ -171,8 +219,10 @@ def physical_pressed(state, deadzone=.18, previous=()):
 
 class Engine:
     """Интерфейс вывода: key(name, down) и move(dx, dy)."""
-    def __init__(self, output, profile, wait_neutral=False):
+    def __init__(self, output, profile, wait_neutral=False, virtual_layers=False):
         self.output, self.profile = output, profile.validate()
+        self.virtual_layers=virtual_layers;self.active_layer=None;self.layer_latched=None;self.layer_edges=set();self.layer_consumed=set();self.bindings=profile.bindings
+        self.layer_keys=[frozenset(source_buttons(l.trigger)) for l in profile.layers]
         self.previous = set()
         self.previous_physical=set()
         self.pending={}
@@ -180,17 +230,40 @@ class Engine:
         self.profile_on=set()
         self.sequence_on=set();self.sequences={}
         self.wait_neutral=wait_neutral
-        self.chords=sorted(((s,frozenset(source_buttons(s))) for s in profile.bindings if "+" in s),key=lambda item:(-len(item[1]),item[0]))
-        self.chord_members=set().union(*(keys for _,keys in self.chords))
+        self.compile_chords()
         self.latched = set()
         self.start = {}
         self.last_tap = {}
         self.double_active = set()
+        self.dual_taps={};self.dual_kind={}
         self.active = set()
         self.last = None
         self.remainder = [0.,0.]
         self.touch_last=()
-    def reset(self):
+    def compile_chords(self):
+        self.chords=sorted(((s,frozenset(source_buttons(s))) for s in self.bindings if "+" in s),key=lambda item:(-len(item[1]),item[0]))
+        self.chord_members=set().union(*(keys for _,keys in self.chords))
+    def select_layer(self,physical):
+        active={i for i,keys in enumerate(self.layer_keys) if keys<=physical}
+        # Longer activation chords win; overlapping shorter ones must not toggle too.
+        winners=set();claimed=set()
+        for i in sorted(active,key=lambda n:(-len(self.layer_keys[n]),n)):
+            if not self.layer_keys[i]&claimed:winners.add(i);claimed.update(self.layer_keys[i])
+        for i in winners-self.layer_edges:
+            if self.profile.layers[i].mode=="toggle":self.layer_latched=None if self.layer_latched==i else i
+        self.layer_edges=winners
+        held=sorted(i for i in winners if self.profile.layers[i].mode=="hold")
+        layer=held[0] if held else self.layer_latched
+        self.layer_consumed.intersection_update(physical);self.layer_consumed.update(claimed)
+        if layer!=self.active_layer:
+            self.reset(keep_layers=True)
+            self.active_layer=layer;self.bindings=dict(self.profile.bindings)
+            if layer is not None:
+                item=self.profile.layers[layer]
+                self.bindings.update(item.virtual_bindings if self.virtual_layers else item.bindings)
+            self.compile_chords()
+        return physical-self.layer_consumed
+    def reset(self,keep_layers=False):
         errors = []
         for key in sorted(self.active, key=lambda k: k in MODIFIERS):
             try:
@@ -208,10 +281,13 @@ class Engine:
         self.latched.clear()
         self.start.clear()
         self.last_tap.clear()
-        self.double_active.clear()
+        self.double_active.clear();self.dual_taps.clear();self.dual_kind.clear()
         self.last = None
         self.remainder = [0.,0.]
         self.touch_last=()
+        if not keep_layers:
+            self.active_layer=self.layer_latched=None;self.layer_edges.clear();self.layer_consumed.clear()
+            self.bindings=self.profile.bindings;self.compile_chords()
         if errors:
             raise errors[0]
     def tick(self, state, now=None):
@@ -221,12 +297,16 @@ class Engine:
         now = time.monotonic() if now is None else now
         dt = 0 if self.last is None else clamp(now-self.last, 0, .05)
         self.last = now
+        if tuple(self.profile.left_gain)!=(1.,1.):
+            from dataclasses import replace
+            state=replace(state,left=tuple(clamp(v*g,-1,1) for v,g in zip(state.left,self.profile.left_gain)))
         physical=physical_pressed(state,self.profile.deadzone,self.previous_physical)
         if self.wait_neutral:
             self.previous_physical=physical
             self.touch_last=state.touch
             if not physical:self.wait_neutral=False
             return
+        physical=self.select_layer(physical)
         # Полные сочетания имеют приоритет. Кнопки, входящие в сочетание,
         # ждут 100 мс прежде чем сработать отдельно. После сочетания оставшиеся
         # удерживаемые кнопки не срабатывают до физического отпускания.
@@ -250,9 +330,32 @@ class Engine:
         self.previous_physical=physical
         desired = set()
         actions=[];profile_on=set();sequence_on=set()
-        for source,binding in self.profile.bindings.items():
+        for source,binding in self.bindings.items():
             down = source in pressed
             edge = down and source not in self.previous
+            if binding.double_target:
+                # Одиночное нажатие откладываем на окно двойного: короткое
+                # одиночное даёт импульс, долгое удержание остаётся удержанием.
+                tap=self.dual_taps.get(source)
+                kind=self.dual_kind.get(source)
+                if edge:
+                    if tap is not None and kind is None and now-tap<=binding.delay_ms/1000:
+                        self.dual_kind[source]="double";self.dual_taps.pop(source,None)
+                    else:
+                        self.dual_taps[source]=now;self.dual_kind.pop(source,None)
+                if self.dual_kind.get(source)=="double":
+                    if down:desired.update(split_targets(binding.double_target))
+                    else:self.dual_kind.pop(source,None)
+                    continue
+                tap=self.dual_taps.get(source)
+                if tap is not None and now-tap>=binding.delay_ms/1000:
+                    self.dual_taps.pop(source,None)
+                    if down:self.dual_kind[source]="single"
+                    desired.update(split_targets(binding.target));continue
+                if self.dual_kind.get(source)=="single":
+                    if down:desired.update(split_targets(binding.target))
+                    else:self.dual_kind.pop(source,None)
+                continue
             if binding.mode == "toggle":
                 if edge:
                     self.latched.symmetric_difference_update({source})
@@ -260,7 +363,13 @@ class Engine:
             elif binding.mode == "turbo":
                 if edge: self.start[source] = now
                 if not down: self.start.pop(source,None)
-                on = down and (now-self.start.get(source,now))*self.profile.turbo_hz % 1 < .5
+                elapsed=now-self.start.get(source,now)
+                interval=binding.repeat_interval_ms/1000 if binding.repeat_interval_ms else 1/self.profile.turbo_hz
+                if binding.hold_modifiers and down:
+                    desired.update(k for k in split_targets(binding.target) if k in MODIFIERS)
+                    if elapsed % interval<min(.06,interval/2):desired.update(k for k in split_targets(binding.target) if k not in MODIFIERS)
+                    continue
+                on=down and elapsed%interval<interval/2
             elif binding.mode == "long":
                 if edge: self.start[source] = now
                 if not down: self.start.pop(source, None)
@@ -288,7 +397,7 @@ class Engine:
         # Состояния шагов разделены как минимум одним опросом, чтобы отпускание
         # не пропадало даже при нулевой паузе или задержке системного таймера.
         for source,(idx,holding,until) in list(self.sequences.items()):
-            steps=self.profile.bindings[source].sequence
+            steps=self.bindings[source].sequence
             if now>=until:
                 if holding:
                     holding=False;until=now+steps[idx]["pause_ms"]/1000
@@ -309,8 +418,10 @@ class Engine:
             self.output.key(key,True)
             self.active.add(key)
         self.previous = pressed
-        if self.profile.mouse_enabled:
-            x,y = curve(*state.right,self.profile.deadzone,self.profile.exponent)
+        mouse_enabled=self.profile.mouse_enabled and not (self.active_layer is not None and any(k.startswith("Right ") for source,b in self.profile.layers[self.active_layer].bindings.items() for k in source_buttons(source) if b.target or b.profile_id or b.sequence or b.double_target))
+        if mouse_enabled:
+            x,y = curve(*state.right,self.profile.deadzone,1 if self.profile.right_curve else self.profile.exponent)
+            if self.profile.right_curve:x,y=(custom_axis(v,self.profile.right_curve) for v in (x,y))
             if not self.profile.invert_y: y=-y
             for i,v in enumerate((x,y)):
                 self.remainder[i] += v*self.profile.sensitivity*dt

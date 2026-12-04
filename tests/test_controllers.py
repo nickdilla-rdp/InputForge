@@ -77,3 +77,11 @@ class SDLTests(unittest.TestCase):
             ps=replace(d,family="ps")
             state=s.read(ps,RawLayout.default(ps));self.assertIn("A",state.buttons);self.assertIn("D-pad Up",state.buttons)
         finally:s.JoystickDetachVirtual(i);s.scan()
+
+class TriggerCalibrationTests(unittest.TestCase):
+    def test_trigger_axis_reverse(self):
+        from inputforge.controllers import RawLayout,RawSample
+        layout=RawLayout(trigger_axes=(4,5),trigger_rest=(-1,1),trigger_full=(1,-1),buttons={"LT":0})
+        s=layout.validate().state(RawSample((0,0,0,0,0.,0.),frozenset((0,)),()))
+        self.assertEqual(s.triggers,(.5,.5));self.assertNotIn("LT",s.buttons)
+        with self.assertRaises(ValueError):RawLayout(trigger_axes=(0,-1),trigger_rest=(0,0),trigger_full=(0,1)).validate()

@@ -14,6 +14,8 @@ MASKS = {1:"D-pad Up",2:"D-pad Down",4:"D-pad Left",8:"D-pad Right",16:"Start",3
          64:"LS",128:"RS",256:"LB",512:"RB",4096:"A",8192:"B",16384:"X",32768:"Y"}
 def axis(n):
     return n/(32768 if n<0 else 32767)
+class Vibration(c.Structure):
+    _fields_=[("left",c.c_uint16),("right",c.c_uint16)]
 class XInput:
     def __init__(self):
         if sys.platform != "win32": raise OSError("Требуется Windows")
@@ -26,6 +28,9 @@ class XInput:
         self.get = self.dll.XInputGetState
         self.get.argtypes = [c.c_uint32,c.POINTER(XState)]
         self.get.restype = c.c_uint32
+        self.set=self.dll.XInputSetState;self.set.argtypes=[c.c_uint32,c.POINTER(Vibration)];self.set.restype=c.c_uint32
+    def rumble(self,index,left,right):
+        return self.set(index,c.byref(Vibration(left,right)))==0
     def read(self, index):
         state = XState()
         if self.get(index,c.byref(state)) != 0: return None

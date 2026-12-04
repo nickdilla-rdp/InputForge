@@ -15,7 +15,18 @@ class LibraryTests(unittest.TestCase):
             self.assertNotEqual(original,new)
             lib=Library(d)
             self.assertEqual(lib.active,new)
-            self.assertEqual(len(lib.items),2)
+            self.assertEqual(len(lib.items),4)
             lib.remove(new)
             self.assertEqual(Library(d).active,original)
+            for k in list(lib.items):
+                if k!=original:lib.remove(k)
             with self.assertRaises(ValueError):lib.remove(original)
+
+    def test_builtin_profiles_link_and_no_reinstall_deleted(self):
+        from inputforge.presets import MAIN_ID,GAME_ID
+        with tempfile.TemporaryDirectory() as d:
+            lib=Library(d);self.assertEqual(lib.active,MAIN_ID)
+            self.assertEqual(lib.items[MAIN_ID].bindings["Touchpad"].profile_id,GAME_ID)
+            self.assertEqual(lib.items[GAME_ID].virtual_bindings["Touchpad"].profile_id,MAIN_ID)
+            self.assertEqual(lib.items[MAIN_ID].bindings["Y"].double_target,"Shift+Alt")
+            lib.remove(GAME_ID);self.assertNotIn(GAME_ID,Library(d).items)

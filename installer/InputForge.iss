@@ -1,6 +1,6 @@
 #define AppName "InputForge"
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.7.0"
 #endif
 #define AppExeName "InputForge.exe"
 [Setup]
@@ -48,3 +48,14 @@ Name: "{autoprograms}\InputForge"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\InputForge"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,InputForge}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+begin
+  if CurUninstallStep = usUninstall then
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'InputForge', Command) then
+      if Pos(Lowercase(ExpandConstant('{app}\{#AppExeName}')), Lowercase(Command)) > 0 then
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'InputForge');
+end;

@@ -55,11 +55,17 @@ class RawLayout:
     invert: tuple = (False,True,False,True) # канонический Y вверх
     buttons: dict = field(default_factory=dict)
     hat: int = 0
+    trigger_axes: tuple = (-1,-1)
+    trigger_rest: tuple = (-1.,-1.)
+    trigger_full: tuple = (1.,1.)
     def validate(self):
         from .core import BUTTONS
         if len(self.axes)!=4 or any(type(x)!=int or not -1<=x<64 for x in self.axes):raise ValueError("Оси")
         if len(self.invert)!=4 or any(type(x)!=bool for x in self.invert):raise ValueError("Инверсия")
         if type(self.hat)!=int or not -1<=self.hat<16:raise ValueError("Крестовина")
+        if len(self.trigger_axes)!=2 or any(type(v)!=int or not -1<=v<64 for v in self.trigger_axes):raise ValueError("Оси триггеров")
+        if len(self.trigger_rest)!=2 or len(self.trigger_full)!=2 or any(type(v) not in (float,int) or not math.isfinite(v) or not -1<=v<=1 for v in (*self.trigger_rest,*self.trigger_full)):raise ValueError("Диапазоны триггеров")
+        if any(a>=0 and abs(f-r)<.1 for a,r,f in zip(self.trigger_axes,self.trigger_rest,self.trigger_full)):raise ValueError("Нейтраль и полное нажатие должны различаться")
         for k,v in self.buttons.items():
             if k not in BUTTONS or type(v)!=int or not 0<=v<128:raise ValueError("Кнопка")
         return self
@@ -78,7 +84,12 @@ class RawLayout:
         pressed={k for k,i in self.buttons.items() if i in raw.buttons}
         h=raw.hats[self.hat] if 0<=self.hat<len(raw.hats) else 0
         pressed.update(k for bit,k in DIRECTIONS if h&bit)
-        triggers=tuple(1. if k in pressed else 0. for k in ("LT","RT"))
+        triggers=[]
+        for k,i,r,f in zip(("LT","RT"),self.trigger_axes,self.trigger_rest,self.trigger_full):
+            if 0<=i<len(raw.axes):
+                pressed.discard(k);triggers.append(clamp((raw.axes[i]-r)/(f-r),0.,1.))
+            else:triggers.append(float(k in pressed))
+        triggers=tuple(triggers)
         return State(frozenset(pressed),tuple(values[:2]),tuple(values[2:]),triggers)
 
 class LayoutStore:
@@ -139,6 +150,10 @@ class SDL:
             "GameControllerGetSensorData":(c.c_int,[c.c_void_p,c.c_int,c.POINTER(c.c_float),c.c_int]),
             "GameControllerGetNumTouchpads":(c.c_int,[c.c_void_p]),
             "GameControllerGetNumTouchpadFingers":(c.c_int,[c.c_void_p,c.c_int]),
+            "GameControllerRumble":(c.c_int,[c.c_void_p,c.c_uint16,c.c_uint16,c.c_uint32]),
+            "GameControllerSetLED":(c.c_int,[c.c_void_p,c.c_uint8,c.c_uint8,c.c_uint8]),
+            "JoystickRumble":(c.c_int,[c.c_void_p,c.c_uint16,c.c_uint16,c.c_uint32]),
+            "JoystickSetLED":(c.c_int,[c.c_void_p,c.c_uint8,c.c_uint8,c.c_uint8]),
             "GameControllerGetTouchpadFinger":(c.c_int,[c.c_void_p,c.c_int,c.c_int,c.POINTER(c.c_uint8),c.POINTER(c.c_float),c.POINTER(c.c_float),c.POINTER(c.c_float)])
         }
         for n,(restype,args) in sensor_specs.items():
@@ -206,6 +221,13 @@ class SDL:
                 touch=(clamp(x.value,0.,1.),clamp(y.value,0.,1.))
         return State(buttons,(axis(a[0]),-axis(a[1])),(axis(a[2]),-axis(a[3])),
                      (clamp(a[4]/32767,0.,1.),clamp(a[5]/32767,0.,1.)),gyro,touch)
+    def feedback(self,key,*,rumble=None,led=None):
+        if key not in self.opened:return False
+        _,joy,pad=self.opened[key]
+        if not self.JoystickGetAttached(joy):return False
+        f=(self.GameControllerRumble if pad else self.JoystickRumble) if rumble is not None else (self.GameControllerSetLED if pad else self.JoystickSetLED)
+        if f is None:return False
+        return f(pad or joy,*(rumble if rumble is not None else led))==0
     def close(self):
         if self.closed:return
         for key in list(self.opened):self._close(key)
@@ -289,5 +311,9 @@ class Controllers:
         if key.startswith("sdl:") and self.sdl:return self.sdl.raw(key)
         if key.startswith("winmm:") and self.winmm:return self.winmm.raw(key)
         return None
+    def feedback(self,key,*,rumble=None,led=None):
+        if key and key.startswith("sdl:") and self.sdl:return self.sdl.feedback(key,rumble=rumble,led=led)
+        if key and key.startswith("xinput:") and self.xinput and rumble is not None:return self.xinput.rumble(int(key.split(":")[1]),*rumble[:2])
+        return False
     def close(self):
         if self.sdl:self.sdl.close()
