@@ -1,440 +1,443 @@
-"""Русскоязычная рабочая область InputForge."""
+"""Современный русскоязычный интерфейс InputForge на Qt 6."""
+import copy
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog, messagebox
-from PIL import Image, ImageTk
+from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QRadialGradient, QShortcut, QKeySequence
+from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
+    QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget, QComboBox, QLineEdit, QSlider, QSpinBox,
+    QCheckBox, QScrollArea, QFileDialog, QMessageBox, QInputDialog, QDialog, QListWidget, QCompleter)
 from . import __version__, updater
-from .core import Profile, Binding, BUTTONS, TARGETS, MODES, Engine, State, curve
+from .core import Profile, Binding, BUTTONS, TARGETS, Engine, State, curve
+from .profiles import Library
 from .windows import XInput, SendOutput
 
-BG="#101417"; PANEL="#1b2024"; CARD="#232a2e"; FIELD="#2b3338"; LINE="#39464c"
-FG="#eef3f2"; MUTED="#99a5a6"; ACCENT="#81e9d1"; GOLD="#e5ca83"; BLUE="#679fbd"
-FONT="Segoe UI"
-ASSETS=Path(__file__).resolve().parent.parent/"assets"
-DISPLAY_NAMES={"D-pad Up":"Крест. ↑","D-pad Down":"Крест. ↓","D-pad Left":"Крест. ←","D-pad Right":"Крест. →",
-               "Left Up":"Стик ↑","Left Down":"Стик ↓","Left Left":"Стик ←","Left Right":"Стик →",
-               "Back":"Назад","Start":"Меню","LS":"Левый стик","RS":"Правый стик"}
-OUTPUT_NAMES={"Mouse1":"ЛКМ","Mouse2":"ПКМ","Mouse3":"СКМ","Space":"Пробел","Enter":"Enter"}
-MODE_NAMES={"hold":"Удержание","toggle":"Переключение","turbo":"Турбо"}
-def display_key(v):return " + ".join(OUTPUT_NAMES.get(x.strip(),x.strip()) for x in v.split("+")) if v.strip() else "—"
-def label(parent,text="",size=10,color=FG,bg=PANEL,bold=False,**kw):
-    return tk.Label(parent,text=text,font=(FONT,size,"bold" if bold else "normal"),anchor="w",fg=color,bg=bg,**kw)
-def panel(parent,bg=PANEL):
-    return tk.Frame(parent,bg=bg,highlightthickness=1,highlightbackground=LINE)
-def flat(parent,text,command,bg=FIELD,fg=FG,**kw):
-    b=tk.Button(parent,text=text,command=command,bg=bg,fg=fg,activebackground="#46585a",activeforeground=FG,
-                font=(FONT,10,"bold"),relief="flat",bd=0,highlightthickness=0,padx=10,pady=7,cursor="hand2",**kw)
-    return b
-def field(parent,var,width=12):
-    return tk.Entry(parent,textvariable=var,width=width,bg=FIELD,fg=FG,insertbackground=ACCENT,relief="flat",
-                    bd=7,highlightthickness=0,font=(FONT,11))
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
+BG="#101415"; PANEL="#191f21"; MUTED="#a1b0b1"; FG="#f1f7f5"; ACCENT="#79e6ce"; LINE="#344043"
+NAMES={"D-pad Up":"Крестовина ↑","D-pad Down":"Крестовина ↓","D-pad Left":"Крестовина ←","D-pad Right":"Крестовина →",
+       "Left Up":"Левый стик ↑","Left Down":"Левый стик ↓","Left Left":"Левый стик ←","Left Right":"Левый стик →",
+       "LS":"Нажатие левого стика","RS":"Нажатие правого стика","Back":"Назад","Start":"Меню"}
+OUT={"Mouse1":"ЛКМ","Mouse2":"ПКМ","Mouse3":"СКМ","Space":"Пробел"}
+MODES={"hold":("Удержание","Действует, пока нажата кнопка."),
+       "toggle":("Переключение","Нажмите снова, чтобы выключить."),
+       "turbo":("Повтор (турбо)","Повторяет действие при удержании."),
+       "long":("Долгое нажатие","Включается после заданной задержки."),
+       "double":("Двойное нажатие","Действует при втором быстром нажатии.")}
+CSS="""
+QWidget {color:#f1f7f5; font-family:'Segoe UI'; font-size:13px; background:transparent;}
+QMainWindow, QDialog, QMessageBox, QInputDialog {background:#101415;}
+QFrame#sidebar {background:#161b1d; border-right:1px solid #293336;}
+QFrame#card {background:#191f21; border:1px solid #2c3639; border-radius:16px;}
+QFrame#soft {background:#20282a; border-radius:12px;}
+QLabel#title {font-size:26px; font-weight:700;}
+QLabel#heading {font-size:19px;font-weight:600;}
+QLabel#muted {color:#a1b0b1;}
+QLabel#accent {color:#79e6ce; font-weight:600;}
+QLabel#eyebrow {color:#a1b0b1; font-size:11px;font-weight:600;}
+QPushButton {border:1px solid #344043;background:#252e30;border-radius:9px;padding:9px 13px; font-weight:600; text-align:center;}
+QPushButton:hover {background:#344344;border-color:#5c837e;}
+QPushButton:pressed {background:#1b2526;}
+QPushButton:disabled {color:#778484;background:#23292a;border-color:#2c3435;}
+QPushButton#primary {background:#79e6ce;color:#112b28;border-color:#79e6ce;}
+QPushButton#primary:hover {background:#a1f5e3;}
+QPushButton#nav {text-align:left;background:transparent;border:1px solid transparent;color:#a1b0b1;padding:12px 13px;}
+QPushButton#nav:hover {color:#fff;background:#263032;}
+QPushButton#nav:checked {background:#293e3b;color:#a3f5df;border-color:#41625b;}
+QPushButton#chip {padding:5px 8px;font-size:12px;text-align:left;}
+QPushButton#chip:checked {border-color:#79e6ce;color:#79e6ce;background:#26413d;}
+QLineEdit,QComboBox,QSpinBox {background:#252e30;border:1px solid #3c494b;border-radius:8px;padding:8px;min-height:20px;selection-background-color:#41665f;}
+QLineEdit:focus,QComboBox:focus,QSpinBox:focus {border-color:#79e6ce;}
+QComboBox::drop-down {border:0;width:24px;}
+QComboBox QAbstractItemView,QListWidget {background:#20282a;border:1px solid #344043;border-radius:8px;selection-background-color:#34554f;color:#f1f7f5;padding:5px;outline:0;}
+QListWidget::item {padding:12px;border-radius:7px;}
+QSlider::groove:horizontal {height:5px;background:#354144;border-radius:2px;}
+QSlider::handle:horizontal {background:#79e6ce;border:2px solid #191f21;width:17px;margin:-7px 0;border-radius:9px;}
+QSlider::sub-page:horizontal {background:#79e6ce;border-radius:2px;}
+QCheckBox {spacing:10px;padding:6px;}
+QCheckBox::indicator {height:18px;width:18px;background:#252e30;border:1px solid #607170;border-radius:5px;}
+QCheckBox::indicator:checked {background:#79e6ce;border-color:#79e6ce;}
+QScrollArea {border:0;} QScrollBar:vertical {width:8px;background:#181f20;}
+QScrollBar::handle:vertical {background:#475755;border-radius:4px;min-height:25px;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+QToolTip {background:#2b3838;color:#f1f7f5;border:1px solid #536663;padding:6px;}
+"""
+def name(key):return NAMES.get(key,key)
+def output(value):return " + ".join(OUT.get(x,x) for x in value.split("+")) if value else "Не назначено"
+def label(text="", role="", wrap=False):
+    w=QLabel(text);w.setObjectName(role);w.setWordWrap(wrap);return w
+def button(text, action, role="", checkable=False):
+    b=QPushButton(text);b.setObjectName(role);b.setCheckable(checkable);b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.clicked.connect(action);return b
+def layout(widget,margin=0,spacing=12,horizontal=False):
+    l=QHBoxLayout(widget) if horizontal else QVBoxLayout(widget);l.setContentsMargins(margin,margin,margin,margin);l.setSpacing(spacing);return l
+def card(margin=18):
+    w=QFrame();w.setObjectName("card");return w,layout(w,margin)
+def row(spacing=10):
+    l=QHBoxLayout();l.setSpacing(spacing);return l
+def scroll(widget):
+    area=QScrollArea();area.setWidgetResizable(True);area.setWidget(widget);return area
 
-class ControllerCanvas(tk.Canvas):
-    """Фоторендер с привязанными интерактивными точками управления."""
-    LEFT=[("LT",.21,.05),("LB",.23,.10),("LS",.23,.30),("D-pad Up",.367,.47),
-          ("D-pad Left",.326,.535),("D-pad Right",.41,.535),("D-pad Down",.367,.61),("Start",.445,.32)]
-    RIGHT=[("RT",.78,.05),("RB",.77,.10),("Y",.785,.22),("X",.724,.32),("B",.848,.32),
-           ("A",.785,.42),("RS",.64,.52),("Back",.555,.32)]
-    def __init__(self,parent,select,mapping):
-        super().__init__(parent,highlightthickness=0,bg=BG,width=1,height=1)
-        self.select=select;self.mapping=mapping;self.state=None;self.selected="A";self.photo=None;self.photo_size=None
-        self.original=Image.open(ASSETS/"controller.webp").convert("RGBA")
-        self.bind("<Configure>",lambda _:self.draw())
-        self.bind("<Button-1>",self.clicked);self.bind("<Motion>",self.hover)
-    def key_at(self,x,y):
-        for item in reversed(self.find_overlapping(x-3,y-3,x+3,y+3)):
-            for tag in self.gettags(item):
-                if tag.startswith("input:"):return tag[6:]
-        return None
-    def clicked(self,event):
-        k=self.key_at(event.x,event.y)
-        if k:self.select(k)
-    def hover(self,event):
-        self.configure(cursor="hand2" if self.key_at(event.x,event.y) else "")
-    def show_state(self,state,selected):
-        if state!=self.state or selected!=self.selected:
-            self.state=state;self.selected=selected;self.draw()
-    def draw(self):
-        w,h=self.winfo_width(),self.winfo_height()
-        if w<100 or h<100:return
-        self.delete("all")
-        # Умеренный градиент, световое пятно и сетка — собственный стиль.
-        for i in range(30):
-            y=i*h/30;color=(16+int(9*i/30),20+int(8*i/30),23+int(7*i/30))
-            self.create_rectangle(0,y,w,y+h/30+1,fill="#%02x%02x%02x"%color,outline="")
-        for n in range(1,5):
-            r=n*min(w,h)*.13
-            self.create_oval(w/2-r,h*.46-r,w/2+r,h*.46+r,outline="#293637",width=1)
-        self.create_text(17,18,text="XINPUT  /  РАСКЛАДКА",anchor="w",fill=MUTED,font=(FONT,9,"bold"))
-        self.create_text(w-17,18,text="● ПОДКЛЮЧЁН" if self.state else "○ НЕТ УСТРОЙСТВА",anchor="e",fill=ACCENT if self.state else MUTED,font=(FONT,9,"bold"))
-        margin=max(78,min(104,w*.14));iw=int(min(w-2*margin,h*1.40));ih=int(iw*2/3)
-        if iw<50:return
-        x0=(w-iw)/2;y0=max(50,(h-ih)/2-7)
-        if self.photo_size!=(iw,ih):
-            self.photo=ImageTk.PhotoImage(self.original.resize((iw,ih),Image.Resampling.LANCZOS));self.photo_size=(iw,ih)
-        self.create_image(w/2,y0+ih/2,image=self.photo)
-        s=self.state or State();held=set(s.buttons)
-        for key,v in zip(("LT","RT"),s.triggers):
-            if v>.45:held.add(key)
-        for side,items in (("left",self.LEFT),("right",self.RIGHT)):
-            for idx,(key,ux,uy) in enumerate(items):
-                endx=x0+ux*iw;endy=y0+uy*ih
-                # Выноски упорядочены независимо от координат, чтобы подписи оставались читаемыми.
-                start_y=52;end_y=h-61
-                y=start_y+idx*(end_y-start_y)/(len(items)-1);active=key==self.selected;down=key in held
-                color=ACCENT if active or down else "#768d8a";tag="input:"+key
-                edge=margin-6 if side=="left" else w-margin+6
-                bend=x0-10 if side=="left" else x0+iw+10
-                self.create_line(edge,y,bend,y,endx,endy,fill=color,width=2 if active or down else 1,tags=(tag,))
-                self.create_oval(endx-5,endy-5,endx+5,endy+5,fill=ACCENT if down else BG,outline=color,width=2,tags=(tag,))
-                x=9 if side=="left" else w-margin+14
-                width=margin-17; fill="#314440" if active else "#222c2f"
-                self.create_rectangle(x,y-13,x+width,y+13,fill=fill,outline=color if active else "#354447",tags=(tag,))
-                k=DISPLAY_NAMES.get(key,key)
-                self.create_text(x+5,y-5,text=k,anchor="w",fill=FG,font=(FONT,8,"bold"),tags=(tag,))
-                output=display_key(self.mapping(key))
-                if len(output)>14:output=output[:12]+"…"
-                self.create_text(x+5,y+6,text=output,anchor="w",fill=GOLD if output!="—" else MUTED,font=(FONT,8),tags=(tag,))
-        # Цифровые направления левого стика также остаются доступны.
-        keys=("Left Up","Left Down","Left Left","Left Right");bw=min(74,(w-30)/4)
-        left=w/2-2*bw; y=h-22
-        for i,key in enumerate(keys):
-            x=left+i*bw;tag="input:"+key;selected=key==self.selected
-            self.create_rectangle(x+2,y-13,x+bw-2,y+12,fill="#314440" if selected else "#222c2f",
-                                  outline=ACCENT if selected else LINE,tags=(tag,))
-            self.create_text(x+bw/2,y,text=DISPLAY_NAMES[key],fill=ACCENT if selected else MUTED,font=(FONT,8,"bold"),tags=(tag,))
+class Controller(QWidget):
+    """Фоторендер и сглаженные интерактивные точки, без пересекающихся выносок."""
+    POS={"LT":(.22,.035),"LB":(.22,.095),"RT":(.78,.035),"RB":(.78,.095),"LS":(.231,.309),
+         "Start":(.445,.32),"Back":(.555,.32),"Y":(.785,.22),"X":(.725,.32),"B":(.847,.32),"A":(.785,.42),
+         "RS":(.642,.53),"D-pad Up":(.365,.465),"D-pad Left":(.321,.536),"D-pad Right":(.41,.536),"D-pad Down":(.365,.605)}
+    def __init__(self,host):
+        super().__init__();self.host=host;self.pix=QPixmap(str(ASSETS/"controller.webp"));self.setMinimumHeight(175)
+        self.setMouseTracking(True);self.hovered=None;self.points={}
+    def paintEvent(self,_):
+        p=QPainter(self);p.setRenderHints(QPainter.RenderHint.Antialiasing|QPainter.RenderHint.SmoothPixmapTransform)
+        w,h=self.width(),self.height()
+        glow=QRadialGradient(w/2,h*.48,max(w,h)*.58);glow.setColorAt(0,QColor("#24413e"));glow.setColorAt(1,QColor("#191f21"))
+        p.fillRect(self.rect(),glow)
+        iw=min(w-24,(h-16)*1.5);ih=iw/1.5;left=(w-iw)/2;top=(h-ih)/2
+        p.drawPixmap(QRectF(left,top,iw,ih),self.pix,QRectF(self.pix.rect()))
+        held=set((self.host.state or State()).buttons)
+        for k,v in zip(("LT","RT"),(self.host.state or State()).triggers):
+            if v>.45:held.add(k)
+        self.points={}
+        for key,(x,y) in self.POS.items():
+            pt=QPointF(left+iw*x,top+ih*y);self.points[key]=pt
+            active=key==self.host.selected;hover=key==self.hovered;down=key in held
+            radius=max(5.5,min(11,iw*.019))
+            if active or hover or down:
+                p.setPen(QPen(QColor(ACCENT),2.0));p.setBrush(QColor("#203d39") if not down else QColor(ACCENT))
+                p.drawEllipse(pt,radius+3,radius+3)
+                p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(ACCENT));p.drawEllipse(pt,3,3)
+            else:
+                p.setPen(QPen(QColor(255,255,255,125),1));p.setBrush(QColor(10,20,21,155));p.drawEllipse(pt,4,4)
+        p.end()
+    def target(self,position):
+        if not self.points:return None
+        ds=[((v-position).manhattanLength(),k) for k,v in self.points.items()]
+        d,k=min(ds);return k if d<24 else None
+    def mouseMoveEvent(self,e):
+        k=self.target(e.position());self.setCursor(Qt.CursorShape.PointingHandCursor if k else Qt.CursorShape.ArrowCursor)
+        if k!=self.hovered:
+            self.hovered=k;self.setToolTip(f"{name(k)} → {output(self.host.binding(k).target)}" if k else "");self.update()
+    def leaveEvent(self,e):self.hovered=None;self.update()
+    def mousePressEvent(self,e):
+        k=self.target(e.position())
+        if k:self.host.select(k)
 
-class App:
-    def __init__(self,root,smoke=False):
-        self.root=root;self.smoke=smoke; self.input=None;self.engine=None;self.running=False;self.error=""
-        self.current_state=None;self.last_visual=0.;self.selected="A";self.updating=False
-        self.update_busy=False;self.available_update=None;self.events=queue.Queue();self.closed=False
-        root.title(f"InputForge | Студия управления · {__version__}")
-        sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
-        width,height=min(1320,max(940,sw-40)),min(820,max(620,sh-90))
-        root.geometry(f"{width}x{height}+{max(10,(sw-width)//2)}+{max(10,(sh-height)//2-12)}")
-        root.minsize(940,620);root.configure(bg=BG)
-        try:root.iconbitmap(str(ASSETS/"inputforge.ico"))
-        except tk.TclError:pass
-        self.path=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"InputForge"/"profile.json"
-        self.profile=Profile.default()
-        if self.path.exists() and not smoke:
-            try:self.profile=Profile.load(self.path)
-            except (OSError,ValueError,TypeError,AttributeError):self.error="Не удалось загрузить профиль."
-        if self.profile.name=="Default":self.profile.name="Основной"
+class StickPlot(QWidget):
+    def __init__(self,host,side="right"):
+        super().__init__();self.host=host;self.side=side;self.setMinimumSize(140,150)
+    def paintEvent(self,_):
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);w,h=self.width(),self.height()
+        c=QPointF(w/2,h/2);r=min(w,h)*.43
+        p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(QColor(LINE),1))
+        for f in (.25,.5,.75,1):p.drawEllipse(c,r*f,r*f)
+        p.drawLine(QPointF(c.x()-r,c.y()),QPointF(c.x()+r,c.y()));p.drawLine(QPointF(c.x(),c.y()-r),QPointF(c.x(),c.y()+r))
+        p.setPen(QPen(QColor(ACCENT),1.7));p.setBrush(QColor(121,230,206,24));d=self.host.profile.deadzone*r;p.drawEllipse(c,d,d)
+        x,y=getattr(self.host.state or State(),self.side);p.setBrush(QColor(ACCENT));p.drawEllipse(QPointF(c.x()+x*r,c.y()-y*r),6,6);p.end()
+
+class App(QMainWindow):
+    def __init__(self,smoke=False):
+        super().__init__();self.smoke=smoke;self.temp=tempfile.TemporaryDirectory() if smoke else None
+        self.directory=Path(self.temp.name if smoke else os.environ.get("LOCALAPPDATA",str(Path.home()))) / "InputForge"
+        self.load_error=""
+        try:self.library=Library(self.directory)
+        except Exception as exc:
+            self.load_error=f"Не удалось прочитать профили: {exc}. Старые файлы не изменены."
+            self.library=Library(self.directory/"recovery")
+        self.profile=copy.deepcopy(self.library.items[self.library.active]);self.selected="A";self.syncing=False;self.dirty=False
+        self.state=None;self.engine=None;self.running=False;self.events=queue.Queue();self.update_busy=False;self.last_visual=0
         try:self.input=XInput()
-        except OSError:self.error="Подключите совместимый XInput-контроллер."
-        self.name=tk.StringVar();self.status=tk.StringVar(value="Не активно");self.device_status=tk.StringVar(value="Контроллер не подключён")
-        self.note=tk.StringVar(value=self.error or "Готово  ·  F8 / Esc останавливает назначение в этом окне.")
-        self.device=tk.IntVar(value=0);self.live=tk.StringVar(value="Нет данных")
-        self.binding_count=tk.StringVar()
-        self.rows={k:(tk.StringVar(),tk.StringVar(value="hold")) for k in BUTTONS}
-        self.vars={k:tk.DoubleVar() for k in ("deadzone","exponent","sensitivity","turbo_hz")}
-        self.vars.update({k:tk.BooleanVar() for k in ("mouse_enabled","invert_y")})
-        self.top=tk.Frame(root,bg=BG);self.top.pack(fill="x",padx=18,pady=(14,9))
-        brand=tk.Frame(self.top,bg=BG);brand.pack(side="left")
-        label(brand,"◆",24,ACCENT,BG,True).pack(side="left",padx=(0,8))
-        label(brand,"INPUTFORGE",17,FG,BG,True).pack(side="left")
-        self.nav={}
-        nav=tk.Frame(self.top,bg=BG);nav.pack(side="left",padx=16)
-        for key,text in (("mapping","Раскладка"),("profiles","Профили"),("monitor","Диагностика")):
-            b=flat(nav,text,lambda k=key:self.show(k),bg=BG,fg=MUTED);b.pack(side="left",padx=2);self.nav[key]=b
-        self.update_btn=flat(self.top,"↻  Обновления",self.check_update,bg=PANEL,fg=ACCENT);self.update_btn.pack(side="right")
-        self.run_button=flat(self.top,"▶  Активировать",self.toggle,bg=ACCENT,fg=BG);self.run_button.pack(side="right",padx=10)
-        strip=panel(root);strip.pack(fill="x",padx=18,pady=(0,9))
-        label(strip,"ПРОФИЛЬ",9,MUTED,bold=True).pack(side="left",padx=(14,9),pady=10)
-        field(strip,self.name,16).pack(side="left",pady=7)
-        label(strip,"КОНТРОЛЛЕР",9,MUTED,bold=True).pack(side="left",padx=(14,9))
-        self.slot_btn=flat(strip,"Слот 1 ▾",self.choose_slot,bg=FIELD);self.slot_btn.pack(side="left",pady=7)
-        self.status_label=label(strip,textvariable=self.status,color=MUTED,bold=True,bg=PANEL);self.status_label.pack(side="right",padx=10)
-        label(strip,textvariable=self.device_status,color=MUTED,bg=PANEL).pack(side="right",padx=12)
-        self.body=tk.Frame(root,bg=BG);self.body.pack(fill="both",expand=True,padx=18)
-        self.pages={};self.build_mapping();self.build_profiles();self.build_monitor()
-        footer=tk.Frame(root,bg=BG);footer.pack(fill="x",padx=24,pady=10)
-        label(footer,textvariable=self.note,size=9,color=MUTED,bg=BG,wraplength=980).pack(side="left")
-        label(footer,f"v{__version__}  ·  Открытый код",9,MUTED,BG).pack(side="right")
-        self.populate();self.show("mapping")
-        root.protocol("WM_DELETE_WINDOW",self.close)
-        root.bind("<F8>",lambda _:self.stop());root.bind("<Escape>",lambda _:self.stop())
-        root.after(8,self.tick);root.after(100,self.poll_events)
-    def choose_slot(self):
-        menu=tk.Menu(self.root,tearoff=0,bg=CARD,fg=FG,activebackground=FIELD,activeforeground=ACCENT,relief="flat",bd=0)
-        for i in range(4):menu.add_command(label=f"Слот {i+1}",command=lambda i=i:self.change_slot(i))
-        menu.tk_popup(self.slot_btn.winfo_rootx(),self.slot_btn.winfo_rooty()+self.slot_btn.winfo_height())
-    def change_slot(self,i):
-        self.stop();self.device.set(i);self.slot_btn.configure(text=f"Слот {i+1} ▾")
-    def page(self,id_):
-        p=tk.Frame(self.body,bg=BG);self.pages[id_]=p;return p
-    def show(self,id_):
-        for k,p in self.pages.items():
-            p.pack_forget();self.nav[k].configure(fg=ACCENT if k==id_ else MUTED,bg=FIELD if k==id_ else BG)
-        self.pages[id_].pack(fill="both",expand=True)
+        except OSError:self.input=None
+        self.setWindowTitle(f"InputForge · Студия управления — {__version__}");self.setWindowIcon(QIcon(str(ASSETS/"inputforge.ico")))
+        screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1360,screen.width()-38),min(840,screen.height()-50));self.setMinimumSize(850,610)
+        root=QWidget();self.setCentralWidget(root);shell=layout(root,0,0,True)
+        side=QFrame();side.setObjectName("sidebar");side.setFixedWidth(175);shell.addWidget(side);s=layout(side,15,9)
+        s.addWidget(label("◆  InputForge","heading"));s.addWidget(label("СТУДИЯ УПРАВЛЕНИЯ","eyebrow"));s.addSpacing(24);s.addWidget(label("РАБОЧАЯ ОБЛАСТЬ","eyebrow"))
+        self.nav={};self.pages=QStackedWidget()
+        for i,t in enumerate(("Раскладка","Стики и мышь","Мои профили","Диагностика","Настройки")):
+            b=button(t,lambda checked=False,i=i:self.show_page(i),"nav",True);self.nav[i]=b;s.addWidget(b)
+        s.addStretch();s.addWidget(button("↻  Обновления",lambda:self.show_page(4),"nav"));s.addWidget(label("Бесплатно. Без рекламы.","muted",True));s.addWidget(label(f"Версия {__version__}","eyebrow"))
+        main=QWidget();shell.addWidget(main,1);m=layout(main,20,13)
+        top=row();self.page_title=label("Раскладка","title");top.addWidget(self.page_title,1)
+        self.save_btn=button("Сохранить",self.save);top.addWidget(self.save_btn)
+        self.run_btn=button("Активировать",self.toggle,"primary");top.addWidget(self.run_btn);m.addLayout(top)
+        bar=QFrame();bar.setObjectName("soft");bl=layout(bar,10,10,True);bl.addWidget(label("Профиль","eyebrow"))
+        self.profile_combo=QComboBox();self.profile_combo.setMinimumWidth(115);self.profile_combo.currentIndexChanged.connect(self.switch_profile);bl.addWidget(self.profile_combo,1)
+        bl.addWidget(label("Устройство","eyebrow"));self.slot=QComboBox();self.slot.addItems([f"XInput · {i+1}" for i in range(4)]);self.slot.currentIndexChanged.connect(self.slot_changed);bl.addWidget(self.slot)
+        self.connection=label("Не подключён","muted");bl.addWidget(self.connection);m.addWidget(bar)
+        m.addWidget(self.pages,1);self.note=label(self.load_error or "Подключите геймпад или настройте профиль заранее.","muted",True);m.addWidget(self.note)
+        self.build_mapping();self.build_sticks();self.build_profiles();self.build_monitor();self.build_settings()
+        self.refresh_profiles();self.populate();self.show_page(0)
+        for key in ("F8","Esc"):
+            short=QShortcut(QKeySequence(key),self);short.activated.connect(self.stop)
+        self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(8)
+        self.event_timer=QTimer(self);self.event_timer.timeout.connect(self.poll_events);self.event_timer.start(90)
+    def show_page(self,i):
+        self.pages.setCurrentIndex(i);self.page_title.setText(("Раскладка","Стики и мышь","Мои профили","Диагностика","Настройки")[i])
+        for k,b in self.nav.items():b.setChecked(k==i)
+    def binding(self,key):return self.profile.bindings.get(key,Binding())
     def build_mapping(self):
-        p=self.page("mapping");p.columnconfigure(0,minsize=208);p.columnconfigure(1,weight=1);p.columnconfigure(2,minsize=212);p.rowconfigure(0,weight=1)
-        left=panel(p);left.grid(row=0,column=0,sticky="nsew",padx=(0,10));left.configure(width=208);left.pack_propagate(False)
-        label(left,"Настройка стиков",15,FG,bold=True).pack(anchor="w",padx=12,pady=(12,3))
-        label(left,"Мёртвая зона и отклик",9,MUTED).pack(anchor="w",padx=12)
-        self.radial=tk.Canvas(left,bg=PANEL,highlightthickness=0,width=1,height=104);self.radial.pack(fill="x",padx=10,pady=(5,4))
-        self.radial.bind("<Configure>",lambda _:self.draw_radial())
-        self.slider(left,"Мёртвая зона","deadzone",0,.95,.01)
-        self.slider(left,"Кривая отклика","exponent",.25,4,.05)
-        self.slider(left,"Скорость курсора","sensitivity",20,3000,10)
-        self.slider(left,"Частота турбо, Гц","turbo_hz",1,20,1)
-        self.toggle_control(left,"Правый стик → мышь","mouse_enabled")
-        self.toggle_control(left,"Инверсия оси Y","invert_y")
-        flat(left,"Сбросить настройки",self.reset_sticks,bg=FIELD,fg=MUTED).pack(side="bottom",fill="x",padx=10,pady=12)
-        center=panel(p,bg=BG);center.grid(row=0,column=1,sticky="nsew",padx=(0,10))
-        self.diagram=ControllerCanvas(center,self.select_binding,lambda k:self.rows[k][0].get());self.diagram.pack(fill="both",expand=True)
-        right=panel(p);right.grid(row=0,column=2,sticky="nsew");right.configure(width=212);right.pack_propagate(False)
-        label(right,"Назначение",15,FG,bold=True).pack(anchor="w",padx=12,pady=(12,3))
-        label(right,"Выбери кнопку на геймпаде",9,MUTED).pack(anchor="w",padx=12)
-        self.selected_label=tk.StringVar(value="A");self.edit_target=tk.StringVar();self.edit_mode=tk.StringVar(value="hold")
-        selected=tk.Frame(right,bg=CARD);selected.pack(fill="x",padx=10,pady=10)
-        label(selected,"ВХОД",9,MUTED,CARD,True).pack(anchor="w",padx=10,pady=(10,2))
-        label(selected,textvariable=self.selected_label,size=22,color=ACCENT,bg=CARD,bold=True).pack(anchor="w",padx=10,pady=(0,10))
-        label(right,"КЛАВИША / КОМБИНАЦИЯ",8,MUTED,bold=True).pack(anchor="w",padx=12,pady=(0,5))
-        edit=tk.Frame(right,bg=PANEL);edit.pack(fill="x",padx=10)
-        self.target_field=field(edit,self.edit_target,11);self.target_field.pack(side="left",fill="x",expand=True)
-        self.pick_btn=flat(edit,"▾",self.choose_target,bg=FIELD);self.pick_btn.configure(padx=8);self.pick_btn.pack(side="left",padx=(4,0),fill="y")
-        label(right,"Пример: Ctrl+R",9,MUTED).pack(anchor="w",padx=12,pady=(4,9))
-        label(right,"РЕЖИМ СРАБАТЫВАНИЯ",8,MUTED,bold=True).pack(anchor="w",padx=12,pady=(0,5))
-        self.mode_btns={}
-        for mode in MODES:
-            b=flat(right,MODE_NAMES[mode],lambda m=mode:self.edit_mode.set(m),bg=FIELD);b.pack(fill="x",padx=10,pady=3);self.mode_btns[mode]=b
-        flat(right,"Очистить назначение",lambda:self.edit_target.set(""),bg=PANEL,fg=MUTED).pack(fill="x",padx=10,pady=(7,4))
-        self.edit_target.trace_add("write",self.edit_changed);self.edit_mode.trace_add("write",self.edit_changed)
-        label(right,textvariable=self.binding_count,color=ACCENT,size=10,bold=True).pack(side="bottom",anchor="w",padx=12,pady=(0,18))
-    def slider(self,parent,title,key,low,high,step):
-        row=tk.Frame(parent,bg=PANEL);row.pack(fill="x",padx=10,pady=(5,0))
-        label(row,title,9).pack(side="left")
-        value=tk.StringVar(value="");label(row,textvariable=value,size=9,color=ACCENT,bold=True).pack(side="right")
-        var=self.vars[key]
-        var.trace_add("write",lambda *_,v=var,s=value,step=step:(s.set(f"{v.get():.2f}" if step<1 else str(round(v.get()))),self.draw_radial()))
-        tk.Scale(parent,variable=var,from_=low,to=high,resolution=step,orient="horizontal",showvalue=False,
-                 bg=PANEL,fg=ACCENT,troughcolor=FIELD,activebackground=ACCENT,highlightthickness=0,bd=0,
-                 sliderrelief="flat",sliderlength=14,width=9).pack(fill="x",padx=10)
-    def toggle_control(self,parent,text,key):
-        b=flat(parent,text,lambda:self.vars[key].set(not self.vars[key].get()),bg=CARD,fg=MUTED);b.pack(fill="x",padx=10,pady=3)
-        def sync(*_):b.configure(text=("●  " if self.vars[key].get() else "○  ")+text,fg=ACCENT if self.vars[key].get() else MUTED)
-        self.vars[key].trace_add("write",sync);sync()
+        p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
+        w,c=card(14);l.addWidget(w,3);c.addWidget(label("Ваш контроллер","heading"));c.addWidget(label("Выберите кнопку на изображении или в списке.","muted",True))
+        self.diagram=Controller(self);c.addWidget(self.diagram,1)
+        self.chips={};grid=QGridLayout();grid.setSpacing(5)
+        order=("LT","LB","RT","RB","X","Y","A","B","LS","RS","Start","Back","D-pad Up","D-pad Down","D-pad Left","D-pad Right","Left Up","Left Down","Left Left","Left Right")
+        compact={"D-pad Up":"Крест ↑","D-pad Down":"Крест ↓","D-pad Left":"Крест ←","D-pad Right":"Крест →","Left Up":"Стик ↑","Left Down":"Стик ↓","Left Left":"Стик ←","Left Right":"Стик →","Start":"Меню","Back":"Назад"}
+        self.compact=compact
+        for i,k in enumerate(order):
+            b=button(k,lambda checked=False,k=k:self.select(k),"chip",True);grid.addWidget(b,i//4,i%4);self.chips[k]=b
+        c.addLayout(grid)
+        w,e=card(16);w.setMinimumWidth(245);w.setMaximumWidth(330);l.addWidget(w,2)
+        e.addWidget(label("Назначение","eyebrow"));self.selected_title=label("A","title",True);e.addWidget(self.selected_title)
+        e.addWidget(label("Что должна делать кнопка?","heading",True))
+        self.target=QComboBox();self.target.setEditable(True);self.target.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.target.setMinimumWidth(0);self.target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.target.setMinimumContentsLength(12);self.target.addItems([""]+list(TARGETS));self.target.setCurrentText("");self.target.lineEdit().setPlaceholderText("Клавиша или сочетание")
+        self.target.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive);self.target.currentTextChanged.connect(self.edit);e.addWidget(self.target)
+        e.addWidget(label("Например: Space, Mouse1, Ctrl+R. ЛКМ — Mouse1, ПКМ — Mouse2.","muted",True))
+        e.addWidget(button("Записать клавиши…",self.capture))
+        e.addSpacing(4);e.addWidget(label("Когда срабатывает","eyebrow"))
+        self.mode=QComboBox()
+        for k,(t,_) in MODES.items():self.mode.addItem(t,k)
+        self.mode.currentIndexChanged.connect(self.edit);e.addWidget(self.mode)
+        self.mode_desc=label("","muted",True);e.addWidget(self.mode_desc)
+        self.delay=QSpinBox();self.delay.setRange(100,1500);self.delay.setSuffix(" мс");self.delay.setSingleStep(50);self.delay.valueChanged.connect(self.edit);e.addWidget(self.delay)
+        self.valid=label("","accent",True);e.addWidget(self.valid);e.addStretch()
+        e.addWidget(button("Очистить назначение",lambda:self.target.setCurrentText("")))
+    def capture(self):
+        from PySide6.QtCore import Qt
+        dialog=QDialog(self);dialog.setWindowTitle("Запись сочетания");d=layout(dialog,24)
+        d.addWidget(label("Нажмите нужную клавишу","heading"));d.addWidget(label("Можно удерживать Ctrl, Shift или Alt. Esc — отмена.","muted",True))
+        result=[]
+        keymap={Qt.Key.Key_Space:"Space",Qt.Key.Key_Return:"Enter",Qt.Key.Key_Enter:"Enter",Qt.Key.Key_Tab:"Tab",Qt.Key.Key_Backspace:"Backspace",
+                Qt.Key.Key_Up:"Up",Qt.Key.Key_Down:"Down",Qt.Key.Key_Left:"Left",Qt.Key.Key_Right:"Right",Qt.Key.Key_Home:"Home",Qt.Key.Key_End:"End",
+                Qt.Key.Key_Insert:"Insert",Qt.Key.Key_Delete:"Delete",Qt.Key.Key_PageUp:"PageUp",Qt.Key.Key_PageDown:"PageDown"}
+        def press(event):
+            key=event.key()
+            if key==Qt.Key.Key_Escape:dialog.reject();return
+            if key in (Qt.Key.Key_Control,Qt.Key.Key_Shift,Qt.Key.Key_Alt):return
+            t=keymap.get(key)
+            if t is None and 65<=key<=90:t=chr(key)
+            if t is None and 48<=key<=57:t=chr(key)
+            if t is None and Qt.Key.Key_F1<=key<=Qt.Key.Key_F12:t="F"+str(key-Qt.Key.Key_F1+1)
+            if t is None:return
+            mods=[k for flag,k in ((Qt.KeyboardModifier.ControlModifier,"Ctrl"),(Qt.KeyboardModifier.ShiftModifier,"Shift"),(Qt.KeyboardModifier.AltModifier,"Alt")) if event.modifiers()&flag]
+            result.append("+".join(mods+[t]));dialog.accept()
+        dialog.keyPressEvent=press
+        if dialog.exec() and result:self.target.setCurrentText(result[0])
+    def select(self,k):
+        if k not in BUTTONS:return
+        self.selected=k;self.syncing=True;b=self.binding(k);self.selected_title.setText(name(k));self.target.setCurrentText(b.target)
+        self.mode.setCurrentIndex(self.mode.findData(b.mode));self.delay.setValue(b.delay_ms);self.syncing=False
+        self.sync_editor();self.refresh_chips()
+    def sync_editor(self):
+        mode=self.mode.currentData() or "hold";self.mode_desc.setText(MODES[mode][1]);self.delay.setVisible(mode in ("double","long"))
+    def edit(self,*_):
+        if self.syncing:return
+        self.sync_editor();v=self.target.currentText().strip();b=Binding(v,self.mode.currentData(),self.delay.value())
+        try:b.validate()
+        except ValueError:self.valid.setText("Неизвестная клавиша. Выберите из списка.");self.valid.setStyleSheet("color:#ffb5a8");return
+        self.valid.setStyleSheet("");self.valid.setText("Назначено: "+output(v) if v else "Кнопка не назначена")
+        if v:self.profile.bindings[self.selected]=b
+        else:self.profile.bindings.pop(self.selected,None)
+        self.refresh_chips();self.changed()
+    def refresh_chips(self):
+        for k,b in self.chips.items():
+            t=output(self.binding(k).target);short=t if len(t)<9 else t[:7]+"…";b.setText(f"{self.compact.get(k,k)}  ·  {short if self.binding(k).target else '—'}");b.setChecked(k==self.selected)
+            b.setToolTip(f"{name(k)} → {t}")
+        self.diagram.update();self.valid.setText("Назначено: "+output(self.binding(self.selected).target) if self.binding(self.selected).target else "Кнопка не назначена")
+    def changed(self):
+        self.dirty=True
+        if self.running:self.note.setText("Изменения не применены к активной раскладке. Остановите и активируйте снова.")
+        else:self.note.setText("Изменения не сохранены. Нажмите «Сохранить».")
+    def build_sticks(self):
+        p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
+        w,c=card();l.addWidget(w,1);c.addWidget(label("Управление стиками","heading"));c.addWidget(label("Настройте чувствительность и устраните случайные движения.","muted",True))
+        self.sliders={};self.values={}
+        for key,t,low,high,scale in (("deadzone","Мёртвая зона",0,95,100),("exponent","Кривая отклика",25,400,100),("sensitivity","Скорость курсора",20,3000,1),("turbo_hz","Частота повтора",1,20,1)):
+            rr=row();rr.addWidget(label(t),1);v=label("","accent");rr.addWidget(v);c.addLayout(rr)
+            slider=QSlider(Qt.Orientation.Horizontal);slider.setRange(low,high);slider.valueChanged.connect(lambda n,k=key,sc=scale:self.slider_changed(k,n/sc));c.addWidget(slider);self.sliders[key]=(slider,scale);self.values[key]=v
+        self.mouse=QCheckBox("Правый стик управляет мышью");self.invert=QCheckBox("Инвертировать вертикальную ось")
+        self.mouse.toggled.connect(lambda v:self.flag("mouse_enabled",v));self.invert.toggled.connect(lambda v:self.flag("invert_y",v));c.addWidget(self.mouse);c.addWidget(self.invert);c.addStretch()
+        c.addWidget(button("Восстановить настройки стиков",self.reset_sticks))
+        w,c=card();l.addWidget(w,1);c.addWidget(label("Проверка в реальном времени","heading",True));c.addWidget(label("Круг — мёртвая зона. Двигайте правый стик.","muted",True));self.stick=StickPlot(self);c.addWidget(self.stick,1)
+    def slider_changed(self,k,value):
+        self.values[k].setText(f"{value:.0%}" if k=="deadzone" else f"{value:.2f}" if k=="exponent" else str(int(value)))
+        if not self.syncing:setattr(self.profile,k,value);self.changed()
+        self.stick.update()
+    def flag(self,k,v):
+        if not self.syncing:setattr(self.profile,k,v);self.changed()
     def reset_sticks(self):
-        default=Profile.default()
-        for key,var in self.vars.items():var.set(getattr(default,key))
-    def draw_radial(self):
-        if not hasattr(self,"radial"):return
-        c=self.radial;c.delete("all");w=c.winfo_width();h=c.winfo_height()
-        if w<20 or h<20:return
-        x=w/2;y=h/2;r=min(w,h)*.42
-        for i in range(1,5):
-            rr=r*i/4;c.create_oval(x-rr,y-rr,x+rr,y+rr,outline=LINE)
-        c.create_line(x-r,y,x+r,y,fill=LINE);c.create_line(x,y-r,x,y+r,fill=LINE)
-        d=self.vars["deadzone"].get()*r
-        c.create_oval(x-d,y-d,x+d,y+d,outline=GOLD,width=2)
-        c.create_oval(x-r,y-r,x+r,y+r,outline=ACCENT,width=2)
-        s=self.current_state or State();dx,dy=s.right
-        c.create_oval(x+dx*r-4,y-dy*r-4,x+dx*r+4,y-dy*r+4,fill=ACCENT,outline="")
-        # Миниатюрный график кривой отклика.
-        gx,gy=w-38,h-13; gw,gh=30,31
-        if self.vars["exponent"].get()>=.25 and self.vars["deadzone"].get()<1:
-            c.create_line(gx,gy,gx+gw,gy-gh,fill=LINE,dash=(2,2))
-            xy=[]
-            for i in range(21):
-                xval=i/20;yval=curve(xval,0,self.vars["deadzone"].get(),self.vars["exponent"].get())[0]
-                xy.extend((gx+xval*gw,gy-yval*gh))
-            c.create_line(*xy,fill=GOLD,width=2)
-    def choose_target(self):
-        menu=tk.Menu(self.root,tearoff=0,bg=CARD,fg=FG,activebackground=FIELD,activeforeground=ACCENT)
-        groups=[("Мышь",("Mouse1","Mouse2","Mouse3")),("Буквы",tuple(chr(x) for x in range(65,91))),
-                ("Цифры",tuple(str(x) for x in range(10))),("F1–F12",tuple(f"F{x}" for x in range(1,13)))]
-        used=set(x for _,items in groups for x in items)
-        groups.append(("Другие клавиши",tuple(x for x in TARGETS if x not in used)))
-        for title,items in groups:
-            child=tk.Menu(menu,tearoff=0,bg=CARD,fg=FG,activebackground=FIELD,activeforeground=ACCENT)
-            for v in items:child.add_command(label=OUTPUT_NAMES.get(v,v),command=lambda v=v:self.edit_target.set(v))
-            menu.add_cascade(label=title,menu=child)
-        menu.tk_popup(self.pick_btn.winfo_rootx(),self.pick_btn.winfo_rooty()+self.pick_btn.winfo_height())
-    def select_binding(self,key):
-        if key not in self.rows:return
-        self.updating=True;self.selected=key;self.selected_label.set(DISPLAY_NAMES.get(key,key))
-        t,m=self.rows[key];self.edit_target.set(t.get());self.edit_mode.set(m.get());self.updating=False
-        self.sync_modes();self.diagram.show_state(self.current_state,key);self.diagram.draw()
-    def sync_modes(self):
-        for mode,b in self.mode_btns.items():b.configure(bg="#324744" if self.edit_mode.get()==mode else FIELD,fg=ACCENT if self.edit_mode.get()==mode else MUTED)
-    def edit_changed(self,*_):
-        if self.updating:return
-        t,m=self.rows[self.selected];t.set(self.edit_target.get());m.set(self.edit_mode.get());self.sync_modes();self.refresh()
-    def refresh(self):
-        count=sum(bool(t.get().strip()) for t,m in self.rows.values());self.binding_count.set(f"{count} настроенных кнопок")
-        self.diagram.draw()
+        d=Profile.default()
+        for k in list(self.sliders)+["mouse_enabled","invert_y"]:setattr(self.profile,k,getattr(d,k))
+        self.populate();self.changed()
     def build_profiles(self):
-        p=self.page("profiles");card=panel(p);card.pack(fill="both",expand=True)
-        label(card,"Профили управления",24,FG,bold=True).pack(anchor="w",padx=22,pady=(22,8))
-        label(card,"Сохраняй свои назначения и переноси их между компьютерами.",11,MUTED).pack(anchor="w",padx=22)
-        box=tk.Frame(card,bg=CARD);box.pack(fill="x",padx=22,pady=24)
-        label(box,"Текущий профиль",13,FG,CARD,True).pack(side="left",padx=12,pady=18)
-        field(box,self.name,24).pack(side="left")
-        flat(box,"Сохранить",self.save,bg=ACCENT,fg=BG).pack(side="right",padx=12)
-        for text,desc,action in (("Импорт профиля","Загрузить настройки из JSON-файла.",self.load),
-                                 ("Экспорт профиля","Сохранить отдельную копию настроек.",self.export),
-                                 ("Восстановить по умолчанию","Вернуть исходную раскладку.",self.defaults)):
-            row=tk.Frame(card,bg=CARD);row.pack(fill="x",padx=22,pady=5)
-            descbox=tk.Frame(row,bg=CARD);descbox.pack(side="left",padx=10,pady=12)
-            label(descbox,text,12,FG,CARD,True).pack(anchor="w");label(descbox,desc,10,MUTED,CARD).pack(anchor="w")
-            flat(row,text,action,bg=FIELD).pack(side="right",padx=10)
-    def build_monitor(self):
-        p=self.page("monitor");card=panel(p);card.pack(fill="both",expand=True)
-        label(card,"Диагностика контроллера",24,FG,bold=True).pack(anchor="w",padx=22,pady=(22,6))
-        label(card,"Данные XInput в реальном времени",11,MUTED).pack(anchor="w",padx=22)
-        label(card,textvariable=self.live,size=13,color=ACCENT,justify="left").pack(anchor="w",padx=22,pady=18)
-        self.monitor_canvas=tk.Canvas(card,bg=PANEL,highlightthickness=0);self.monitor_canvas.pack(fill="both",expand=True,padx=20,pady=10)
-        self.monitor_canvas.bind("<Configure>",lambda _:self.draw_monitor())
-    def draw_monitor(self):
-        c=self.monitor_canvas;c.delete("all");w=c.winfo_width();h=c.winfo_height()
-        if min(w,h)<30:return
-        s=self.current_state or State();r=min(100,max(20,h/2-30),max(20,w/5-15))
-        for x,xy,title in ((w*.25,s.left,"ЛЕВЫЙ СТИК"),(w*.75,s.right,"ПРАВЫЙ СТИК")):
-            y=h/2;c.create_oval(x-r,y-r,x+r,y+r,outline=BLUE,width=2);c.create_line(x-r,y,x+r,y,fill=LINE);c.create_line(x,y-r,x,y+r,fill=LINE)
-            c.create_oval(x+xy[0]*r-5,y-xy[1]*r-5,x+xy[0]*r+5,y-xy[1]*r+5,fill=ACCENT,outline="")
-            c.create_text(x,y-r-18,text=title,fill=MUTED,font=(FONT,10,"bold"))
+        p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
+        w,c=card();l.addWidget(w,1);c.addWidget(label("Библиотека профилей","heading"));c.addWidget(label("Отдельная раскладка для каждой игры или задачи.","muted",True))
+        self.profile_list=QListWidget();self.profile_list.currentRowChanged.connect(self.list_selected);c.addWidget(self.profile_list,1)
+        c.addWidget(button("＋  Новый профиль",self.new_profile,"primary"))
+        w,c=card();l.addWidget(w,1);c.addWidget(label("Управление профилем","heading"));c.addWidget(label("Профили хранятся на этом компьютере.","muted",True))
+        for text,act in (("Переименовать",self.rename),("Создать копию",self.duplicate),("Импорт из файла",self.import_profile),("Экспорт в файл",self.export),("Восстановить раскладку",self.defaults),("Удалить профиль",self.delete_profile)):
+            c.addWidget(button(text,act))
+        c.addStretch()
+    def refresh_profiles(self):
+        self.syncing=True;self.profile_combo.clear();self.profile_list.clear()
+        for k,p in self.library.items.items():
+            self.profile_combo.addItem(p.name,k);self.profile_list.addItem(p.name)
+        i=self.profile_combo.findData(self.library.active);self.profile_combo.setCurrentIndex(i);self.profile_list.setCurrentRow(i);self.syncing=False
+    def list_selected(self,i):
+        if not self.syncing and i>=0:self.profile_combo.setCurrentIndex(i)
+    def switch_profile(self,i):
+        if self.syncing or i<0:return
+        key=self.profile_combo.itemData(i)
+        if key==self.library.active:return
+        if not self.save():self.refresh_profiles();return
+        self.stop();self.library.active=key;self.profile=copy.deepcopy(self.library.items[key]);self.refresh_profiles();self.populate();self.save()
     def populate(self):
-        self.name.set(self.profile.name)
-        for key,(t,m) in self.rows.items():
-            b=self.profile.bindings.get(key,Binding());t.set(b.target);m.set(b.mode)
-        for key,v in self.vars.items():v.set(getattr(self.profile,key))
-        self.refresh();self.select_binding(self.selected)
-    def collect(self):
-        return Profile(name=self.name.get(),bindings={k:Binding(t.get(),m.get()) for k,(t,m) in self.rows.items() if t.get().strip()},**{k:v.get() for k,v in self.vars.items()}).validate()
-    def save(self):
-        try:self.profile=self.collect();self.profile.save(self.path);self.note.set("Профиль сохранён. Перезапустите назначения для применения изменений.")
-        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Ошибка профиля",str(exc))
-    def load(self):
-        p=filedialog.askopenfilename(filetypes=[("Профиль InputForge","*.json")])
-        if not p:return
-        try:profile=Profile.load(p);self.stop();self.profile=profile;self.populate();self.note.set("Профиль импортирован.")
-        except (OSError,ValueError,TypeError,AttributeError) as exc:messagebox.showerror("Ошибка импорта",str(exc))
-    def export(self):
-        p=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("Профиль InputForge","*.json")])
-        if not p:return
-        try:self.collect().save(p);self.note.set("Профиль экспортирован.")
-        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Ошибка экспорта",str(exc))
-    def defaults(self):
-        if messagebox.askyesno("Сброс","Восстановить исходную раскладку?"):
-            self.stop();self.profile=Profile.default();self.populate()
-    def toggle(self):
-        if self.running:self.stop();return
+        self.select(self.selected);self.syncing=True
+        for k,(slider,scale) in self.sliders.items():
+            n=getattr(self.profile,k);slider.setValue(round(n*scale));self.slider_changed(k,n)
+        self.mouse.setChecked(self.profile.mouse_enabled);self.invert.setChecked(self.profile.invert_y);self.syncing=False
+    def save(self,*_):
         try:
-            if self.engine is not None:self.engine.reset();self.engine=None
-            if self.input is None or self.input.read(self.device.get()) is None:raise OSError("Подключите контроллер и выберите его слот.")
-            self.profile=self.collect();self.engine=Engine(SendOutput(),self.profile);self.running=True
-            self.run_button.configure(text="■  Остановить");self.status.set("Активно");self.status_label.configure(fg=ACCENT)
-            self.note.set("Назначения включены. Остановите их перед изменением активной раскладки.")
-        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Не удалось активировать",str(exc))
-    def stop(self):
-        self.running=False;self.run_button.configure(text="▶  Активировать");self.status.set("Не активно");self.status_label.configure(fg=MUTED)
+            # Незаконченный текст не должен незаметно теряться.
+            Binding(self.target.currentText().strip(),self.mode.currentData(),self.delay.value()).validate()
+            self.profile.validate();self.library.items[self.library.active]=copy.deepcopy(self.profile);self.library.flush();self.dirty=False;self.note.setText("Профиль сохранён.");return True
+        except Exception as exc:QMessageBox.warning(self,"Не удалось сохранить",str(exc));return False
+    def new_profile(self,*_):
+        text,ok=QInputDialog.getText(self,"Новый профиль","Название профиля:")
+        if ok and text.strip():self.add_profile(Profile(name=text.strip()))
+    def add_profile(self,profile):
+        if not self.save():return
+        try:self.stop();self.library.add(profile);self.profile=copy.deepcopy(profile);self.refresh_profiles();self.populate();self.note.setText("Профиль готов.")
+        except Exception as exc:QMessageBox.warning(self,"Ошибка профиля",str(exc))
+    def rename(self,*_):
+        t,ok=QInputDialog.getText(self,"Переименовать профиль","Название:",text=self.profile.name)
+        if ok and t.strip():
+            self.profile.name=t.strip()[:100];self.save();self.refresh_profiles()
+    def duplicate(self,*_):
+        p=copy.deepcopy(self.profile);p.name=(p.name[:90]+" — копия");self.add_profile(p)
+    def delete_profile(self,*_):
+        if len(self.library.items)<2:QMessageBox.information(self,"Профили","Нельзя удалить последний профиль.");return
+        if QMessageBox.question(self,"Удалить профиль?",f"Удалить «{self.profile.name}»?")!=QMessageBox.StandardButton.Yes:return
+        try:self.stop();self.library.remove(self.library.active);self.profile=copy.deepcopy(self.library.items[self.library.active]);self.refresh_profiles();self.populate()
+        except Exception as exc:QMessageBox.warning(self,"Ошибка",str(exc))
+    def import_profile(self,*_):
+        path,_=QFileDialog.getOpenFileName(self,"Импорт профиля","","Профили InputForge (*.json)")
+        if path:
+            try:self.add_profile(Profile.load(path))
+            except Exception as exc:QMessageBox.warning(self,"Ошибка импорта",str(exc))
+    def export(self,*_):
+        path,_=QFileDialog.getSaveFileName(self,"Экспорт профиля",self.profile.name+".json","Профили InputForge (*.json)")
+        if path:
+            try:self.profile.save(path);self.note.setText("Профиль экспортирован.")
+            except Exception as exc:QMessageBox.warning(self,"Ошибка экспорта",str(exc))
+    def defaults(self,*_):
+        if QMessageBox.question(self,"Восстановить раскладку?","Настройки активного профиля будут заменены исходными.")==QMessageBox.StandardButton.Yes:
+            self.stop();n=self.profile.name;self.profile=Profile.default();self.profile.name=n;self.populate();self.changed()
+    def build_monitor(self):
+        p=QWidget();l=layout(p);self.pages.addWidget(p);w,c=card();l.addWidget(w)
+        c.addWidget(label("Проверка устройства","heading"));self.live=label("Контроллер не подключён","muted",True);c.addWidget(self.live)
+        plots=row();self.monitors=[]
+        for side,t in (("left","Левый стик"),("right","Правый стик")):
+            box=QWidget();v=layout(box);v.addWidget(label(t,"eyebrow"));plot=StickPlot(self,side);self.monitors.append(plot);v.addWidget(plot,1);plots.addWidget(box,1)
+        c.addLayout(plots,1)
+    def build_settings(self):
+        p=QWidget();l=layout(p);self.pages.addWidget(p);w,c=card();l.addWidget(w)
+        c.addWidget(label("Обновления InputForge","heading"));c.addWidget(label(f"Установленная версия: {__version__}. Обновления загружаются из официального GitHub, профили сохраняются.","muted",True))
+        self.update_btn=button("Проверить обновления",self.check_update,"primary");c.addWidget(self.update_btn)
+        c.addSpacing(16);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Пока поддерживаются XInput-контроллеры и вывод клавиатуры и мыши.","muted",True))
+        c.addWidget(button("Открыть страницу проекта",lambda:webbrowser.open(f"https://github.com/{updater.REPO}")));c.addWidget(button("Лицензии и исходный код Qt",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/blob/main/licenses/NOTICE.md")));c.addStretch()
+    def slot_changed(self,*_):self.stop()
+    def toggle(self,*_):
+        if self.running:self.stop();return
+        if not self.save():return
+        try:
+            if self.engine:self.engine.reset();self.engine=None
+            if not self.input or self.input.read(self.slot.currentIndex()) is None:raise OSError("Подключите совместимый геймпад и выберите его слот (1–4).")
+            self.engine=Engine(SendOutput(),copy.deepcopy(self.profile));self.running=True;self.run_btn.setText("Остановить")
+            self.note.setText("Раскладка активна. F8 или Esc в окне программы останавливают ввод.")
+        except Exception as exc:QMessageBox.information(self,"Не удалось активировать",str(exc))
+    def stop(self,*_):
+        self.running=False;self.run_btn.setText("Активировать")
         if self.engine:
             try:self.engine.reset()
-            except OSError as exc:self.note.set(f"Не удалось отпустить все клавиши: {exc}");return
-            self.engine=None
+            except OSError as exc:self.note.setText(str(exc));return
+            self.engine=None;self.note.setText("Раскладка остановлена.")
     def tick(self):
-        if self.closed:return
         try:
-            state=self.input.read(self.device.get()) if self.input else None
-            if state is None and self.running:self.stop();self.note.set("Контроллер отключён — назначения остановлены.")
-            elif state is not None and self.running:self.engine.tick(state)
+            state=self.input.read(self.slot.currentIndex()) if self.input else None
+            if state is None and self.running:self.stop();self.note.setText("Контроллер отключился. Раскладка остановлена.")
+            elif self.running:self.engine.tick(state)
             now=time.monotonic()
-            if now-self.last_visual>=.033:
-                changed=state!=self.current_state;self.current_state=state;self.last_visual=now
-                self.device_status.set("●  Контроллер подключён" if state else "○  Контроллер не подключён")
-                self.diagram.show_state(state,self.selected)
-                if changed:self.draw_radial();self.draw_monitor()
-                if state:self.live.set("ПОДКЛЮЧЁН  /  СЛОТ "+str(self.device.get()+1)+"\n\nКнопки: "+(", ".join(DISPLAY_NAMES.get(k,k) for k in sorted(state.buttons)) or "—")+f"\nЛевый стик: {state.left[0]:+.2f}  {state.left[1]:+.2f}\nПравый стик: {state.right[0]:+.2f}  {state.right[1]:+.2f}\nТриггеры: {state.triggers[0]:.2f}  /  {state.triggers[1]:.2f}")
-                else:self.live.set("Контроллер не подключён")
-        except (OSError,tk.TclError) as exc:self.stop();self.note.set(str(exc))
-        finally:
-            if not self.closed:self.root.after(8,self.tick)
-    def check_update(self):
+            if now-self.last_visual<.035:return
+            self.last_visual=now
+            if state==self.state:return
+            self.state=state;self.connection.setText("● Подключён" if state else "○ Не подключён")
+            self.connection.setStyleSheet(f"color:{ACCENT if state else MUTED}")
+            self.diagram.update();self.stick.update()
+            for p in self.monitors:p.update()
+            self.live.setText(("Нажатые кнопки: "+(", ".join(sorted(state.buttons)) or "—")+f"   ·   Триггеры: {state.triggers[0]:.2f} / {state.triggers[1]:.2f}") if state else "Контроллер не подключён. Подключите устройство и выберите слот.")
+        except OSError as exc:self.stop();self.note.setText(str(exc))
+    def check_update(self,*_):
         if self.update_busy:return
-        self.update_busy=True;self.update_btn.configure(text="Проверяем…",state="disabled")
-        self.note.set("Проверка официальных обновлений GitHub…")
+        self.update_busy=True;self.update_btn.setEnabled(False);self.update_btn.setText("Проверяем…")
         installed=updater.installed_at(sys.executable)
-        def check():
+        def work():
             try:self.events.put(("checked",updater.check(__version__,installed),installed))
             except Exception as exc:self.events.put(("error",str(exc)))
-        threading.Thread(target=check,daemon=True).start()
+        threading.Thread(target=work,daemon=True).start()
     def poll_events(self):
-        if self.closed:return
         try:
             while True:
                 item=self.events.get_nowait()
                 if item[0]=="checked":
-                    self.update_busy=False;self.update_btn.configure(text="↻  Обновления",state="normal")
+                    self.update_busy=False;self.update_btn.setEnabled(True);self.update_btn.setText("Проверить обновления")
                     update,installed=item[1:]
-                    if update is None:self.note.set("Установлена последняя версия.");messagebox.showinfo("Обновления","У вас последняя доступная версия.")
-                    elif messagebox.askyesno("Доступно обновление",f"Новая версия: {update.tag}\nРазмер: {update.size/1024/1024:.1f} МБ.\n\nСкачивание из официального репозитория и проверка SHA-256.\nПриложение перезапустится, профили сохранятся.\n\nСкачать и установить?"):
-                        if not updater.can_apply():webbrowser.open(f"https://github.com/{updater.REPO}/releases/tag/{update.tag}")
-                        else:self.begin_download(update,installed)
-                elif item[0]=="progress":self.note.set(f"Загрузка обновления: {item[1]}%")
+                    if update is None:QMessageBox.information(self,"Обновления","У вас последняя версия.")
+                    elif QMessageBox.question(self,"Доступно обновление",f"Версия {update.tag}, {update.size/1024/1024:.1f} МБ. Скачать и установить? Профили сохранятся.")==QMessageBox.StandardButton.Yes:
+                        if updater.can_apply():self.begin_download(update,installed)
+                        else:webbrowser.open(f"https://github.com/{updater.REPO}/releases/tag/{update.tag}")
+                elif item[0]=="progress":self.update_btn.setText(f"Загрузка… {item[1]}%")
                 elif item[0]=="downloaded":
                     path,sha,update,installed=item[1:]
                     try:
-                        self.profile=self.collect();self.profile.save(self.path);self.stop()
-                        if self.engine:raise OSError("Не удалось безопасно остановить назначения.")
+                        if not self.save():raise OSError("Сначала сохраните профиль.")
+                        self.stop()
+                        if self.engine:raise OSError("Не удалось остановить ввод.")
                         updater.start_apply(path,sha,update,installed);self.close()
-                        return
                     except Exception as exc:self.events.put(("error",str(exc)))
                 elif item[0]=="error":
-                    self.update_busy=False;self.update_btn.configure(text="↻  Обновления",state="normal")
-                    self.note.set("Обновление не выполнено.");messagebox.showerror("Обновление",f"Обновление не удалось. Текущая версия сохранена.\n{item[1]}")
+                    self.update_busy=False;self.update_btn.setEnabled(True);self.update_btn.setText("Проверить обновления");QMessageBox.warning(self,"Обновление не выполнено",item[1])
         except queue.Empty:pass
-        if not self.closed:self.root.after(100,self.poll_events)
     def begin_download(self,update,installed):
-        self.update_busy=True;self.update_btn.configure(text="Загрузка…",state="disabled")
-        def download():
-            try:path,sha=updater.download(update,lambda p:self.events.put(("progress",p)));self.events.put(("downloaded",path,sha,update,installed))
+        self.update_busy=True;self.update_btn.setEnabled(False);self.update_btn.setText("Загрузка…")
+        def work():
+            try:
+                path,sha=updater.download(update,lambda p:self.events.put(("progress",p)));self.events.put(("downloaded",path,sha,update,installed))
             except Exception as exc:self.events.put(("error",str(exc)))
-        threading.Thread(target=download,daemon=True).start()
-    def close(self):
-        self.stop();self.closed=True;self.root.destroy()
-
-def dark_titlebar(root):
-    if sys.platform!="win32":return
-    try:
-        import ctypes as c
-        root.update_idletasks();user=c.WinDLL("user32");user.GetParent.argtypes=[c.c_void_p];user.GetParent.restype=c.c_void_p
-        hwnd=user.GetParent(root.winfo_id());value=c.c_int(1)
-        c.WinDLL("dwmapi").DwmSetWindowAttribute(c.c_void_p(hwnd),20,c.byref(value),c.sizeof(value))
-    except Exception:pass
+        threading.Thread(target=work,daemon=True).start()
+    def closeEvent(self,event):
+        if self.dirty and not self.smoke:
+            choice=QMessageBox.question(self,"Сохранить изменения?","Сохранить текущий профиль перед закрытием?",QMessageBox.StandardButton.Save|QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel)
+            if choice==QMessageBox.StandardButton.Cancel or (choice==QMessageBox.StandardButton.Save and not self.save()):event.ignore();return
+        self.stop();self.timer.stop();self.event_timer.stop();event.accept()
 
 def main():
     if "--apply-update" in sys.argv:
         try:updater.apply_worker(sys.argv[sys.argv.index("--apply-update")+1])
         except Exception as exc:
-            root=tk.Tk();root.withdraw();messagebox.showerror("Ошибка обновления",str(exc));root.destroy();raise SystemExit(1)
+            a=QApplication(sys.argv);QMessageBox.critical(None,"Ошибка обновления",str(exc));raise SystemExit(1)
         return
-    smoke="--smoke-test" in sys.argv;root=tk.Tk();errors=[]
-    if smoke:root.report_callback_exception=lambda exc,value,tb:errors.append(value)
-    app=App(root,smoke);dark_titlebar(root)
+    app=QApplication(sys.argv);app.setStyle("Fusion");app.setStyleSheet(CSS)
+    smoke="--smoke-test" in sys.argv;win=App(smoke);win.show();app.processEvents()
     if smoke:
-        root.update_idletasks();root.update();app.select_binding("RT");app.edit_target.set("Mouse1")
-        app.show("profiles");root.update_idletasks();assert app.collect().bindings["RT"].target=="Mouse1"
-        app.show("monitor");root.update_idletasks();app.show("mapping");root.update_idletasks()
+        win.select("RT");win.target.setCurrentText("Mouse1");assert win.binding("RT").target=="Mouse1"
+        for page in range(1,5):win.show_page(page);app.processEvents()
+        win.show_page(0);win.select("A");app.processEvents()
         if "--screenshot" in sys.argv:
-            from PIL import ImageGrab
-            root.update();x,y=root.winfo_rootx(),root.winfo_rooty()
-            try:
-                if sys.platform=="win32":
-                    import ctypes as c
-                    user=c.WinDLL("user32");user.GetParent.argtypes=[c.c_void_p];user.GetParent.restype=c.c_void_p
-                    ImageGrab.grab(window=user.GetParent(root.winfo_id())).save(sys.argv[sys.argv.index("--screenshot")+1])
-                else:ImageGrab.grab(bbox=(x,y,x+root.winfo_width(),y+root.winfo_height())).save(sys.argv[sys.argv.index("--screenshot")+1])
-            except OSError:pass
-        app.close()
-        if errors:raise RuntimeError(f"Ошибка интерфейса: {errors[0]}") from errors[0]
-        return
-    root.mainloop()
+            assert win.grab().save(sys.argv[sys.argv.index("--screenshot")+1])
+        win.close();return
+    sys.exit(app.exec())

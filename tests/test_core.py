@@ -53,3 +53,13 @@ class CoreTests(unittest.TestCase):
     def test_invalid(self):
         for p in (Profile(deadzone=1),Profile(bindings={"A":Binding("Unknown")}), Profile(turbo_hz=float("nan"))):
             with self.assertRaises(ValueError): p.validate()
+
+    def test_long_and_double(self):
+        e,o=self.engine({"A": Binding("R","long",300)})
+        for t,button in ((0,True),(.2,True),(.31,True),(.4,False)):
+            e.tick(State(frozenset({"A"} if button else ())),t)
+        self.assertEqual(o.events,[("R",True),("R",False)])
+        e,o=self.engine({"A":Binding("E","double",300)})
+        for t,button in ((0,True),(.05,False),(.15,True),(.25,False),(.6,True),(.8,False)):
+            e.tick(State(frozenset({"A"} if button else ())),t)
+        self.assertEqual(o.events,[("E",True),("E",False)])

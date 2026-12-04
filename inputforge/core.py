@@ -14,7 +14,7 @@ KEYS = {**{chr(i): i for i in range(65, 91)}, **{str(i): 48+i for i in range(10)
         "Shift": 160, "Ctrl": 162, "Alt": 164, "Up": 38, "Down": 40, "Left": 37, "Right": 39,
         "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34, "Insert": 45, "Delete": 46}
 TARGETS = tuple(KEYS) + ("Mouse1", "Mouse2", "Mouse3")
-MODES = ("hold", "toggle", "turbo")
+MODES = ("hold", "toggle", "turbo", "long", "double")
 def split_targets(value):
     return tuple(dict.fromkeys(x.strip() for x in value.split("+") if x.strip()))
 def clamp(n, a, b):
@@ -23,11 +23,14 @@ def clamp(n, a, b):
 class Binding:
     target: str = ""
     mode: str = "hold"
+    delay_ms: int = 350
     def validate(self):
         if not isinstance(self.target, str) or any(x not in TARGETS for x in split_targets(self.target)):
             raise ValueError("Неподдерживаемая клавиша назначения")
         if self.mode not in MODES:
             raise ValueError("Неизвестный режим срабатывания")
+        if type(self.delay_ms) is not int or not 100 <= self.delay_ms <= 1500:
+            raise ValueError("Интервал должен быть от 100 до 1500 мс")
 @dataclass
 class Profile:
     name: str = "Основной"
@@ -95,6 +98,8 @@ class Engine:
         self.previous = set()
         self.latched = set()
         self.start = {}
+        self.last_tap = {}
+        self.double_active = set()
         self.active = set()
         self.last = None
         self.remainder = [0.,0.]
@@ -110,6 +115,8 @@ class Engine:
         self.previous.clear()
         self.latched.clear()
         self.start.clear()
+        self.last_tap.clear()
+        self.double_active.clear()
         self.last = None
         self.remainder = [0.,0.]
         if errors:
@@ -141,6 +148,19 @@ class Engine:
                 if edge: self.start[source] = now
                 if not down: self.start.pop(source,None)
                 on = down and (now-self.start.get(source,now))*self.profile.turbo_hz % 1 < .5
+            elif binding.mode == "long":
+                if edge: self.start[source] = now
+                if not down: self.start.pop(source, None)
+                on = down and now-self.start.get(source, now) >= binding.delay_ms/1000
+            elif binding.mode == "double":
+                if edge:
+                    previous = self.last_tap.pop(source, None)
+                    if previous is not None and now-previous <= binding.delay_ms/1000:
+                        self.double_active.add(source)
+                    else:
+                        self.last_tap[source] = now
+                if not down: self.double_active.discard(source)
+                on = down and source in self.double_active
             else:
                 on = down
             if on: desired.update(split_targets(binding.target))

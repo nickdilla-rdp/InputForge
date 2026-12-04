@@ -1,0 +1,15 @@
+# Лицензии компонентов
+
+InputForge: MIT, см. LICENSE. GUI использует Qt for Python (PySide6 Essentials и Shiboken6 6.8.3) и Qt 6.8.3 под LGPL-3.0, с соответствующими сторонними лицензиями Qt. Тексты LGPL и GPL входят в комплект дистрибутива.
+
+Исходные тексты библиотек соответствующей версии, без изменений InputForge:
+- https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.8.3-src/
+- https://download.qt.io/archive/qt/6.8/6.8.3/
+- https://doc.qt.io/qtforpython-6.8/licenses.html
+- https://doc.qt.io/qt-6.8/licenses-used-in-qt.html
+
+Исходный код InputForge и инструкция сборки: https://github.com/nickdilla-rdp/InputForge
+
+Можно свободно отлаживать и изменять библиотеки Qt для использования с InputForge. Чтобы заменить библиотеку в переносимой сборке, клонируйте проект по тегу версии, установите зависимости, замените PySide6/Shiboken6 и соответствующие Qt DLL на совместимую пересобранную версию (в виртуальной среде Python), затем выполните команду PyInstaller из README. Можно также запускать приложение из исходников непосредственно с заменённой библиотекой без перепаковки. InputForge не ограничивает такое использование.
+
+Сборочный инструмент PyInstaller имеет собственную лицензию GPL с исключением для упакованных приложений. Python — PSF License. Pillow используется только как вспомогательный инструмент сборки.
