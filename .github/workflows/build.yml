@@ -13,6 +13,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nefarius/ViGEmClient
+          ref: b66d02d57e32cc8595369c53418b843e958649b4
+          path: .deps/vigem
+          persist-credentials: false
+      - name: Сборка клиентской библиотеки виртуального выхода
+        shell: pwsh
+        run: |
+          cmake -S .deps/vigem -B build/vigem -A x64 -DViGEmClient_DLL=ON '-DCMAKE_CXX_FLAGS=/DVIGEM_DYNAMIC /DVIGEM_EXPORTS /DUNICODE /D_UNICODE' -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { throw "ViGEm CMake: $LASTEXITCODE" }
+          cmake --build build/vigem --config Release --target ViGEmClientShared
+          if ($LASTEXITCODE -ne 0) { throw "ViGEm build: $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force assets/virtual | Out-Null
+          Copy-Item build/vigem/Release/ViGEmClient.dll assets/virtual/ViGEmClient.dll -ErrorAction Stop
+          Copy-Item .deps/vigem/LICENSE licenses/ViGEmClient.txt -ErrorAction Stop
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -112,7 +128,7 @@ jobs:
           gh release create "$TAG" InputForge.exe InputForge-Setup-*-x64.exe SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "InputForge $TAG — предварительная версия" \
-            --notes "Бесплатная предварительная версия для Windows 10/11 x64. Визуальный редактор сочетаний, 171 назначение клавиатуры и мыши, русские диалоги, исправление выпадающих списков и защищённых HTTPS-обновлений, встроенный механизм обновления, установщик с выбором папки. Поддержка SDL2/HID, WinMM и XInput → клавиатура и мышь, автоматический выбор устройства, фоторендер PlayStation, группы кнопок, назначения направлений обоих стиков, сочетания на геймпаде и переключение профилей без остановки раскладки; настройка нестандартных кнопок/осей. Виртуальный контроллер пока не реализован. Пройдены автоматические тесты и проверка установки на Windows. Совместимость с реальным оборудованием требует тестирования. Файлы пока не имеют цифровой подписи; скачивайте только из данного репозитория. SHA256SUMS.txt содержит контрольные суммы."
+            --notes "InputForge 0.6: увеличенное изображение контроллера, вкладки групп, виртуальный выход Xbox 360 / DualShock 4 через отдельно установленный ViGEmBus (архивированный драйвер), клавиатура и мышь как вход, объединение физических контроллеров, последовательности, автопрофили по EXE, системный трей, аварийная остановка Ctrl+Alt+F8, экспериментальные гироскоп и тачпад как мышь. Русский интерфейс, автоматическое обновление, установщик с выбором папки. Драйвер не входит в установщик; физические устройства и виртуальный выход в играх требуют практического тестирования. Исходный ввод не подавляется. Файлы пока не подписаны. SHA256SUMS.txt содержит контрольные суммы."
   verify-update:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: release

@@ -68,3 +68,26 @@ class SendOutput:
             self._send(Input(type=1,keyboard=Keyboard(KEYS[name],0,(0 if down else 2)|(1 if extended else 0),0,0)))
     def move(self,dx,dy):
         self._send(Input(type=0,mouse=Mouse(dx,dy,0,1,0,0)))
+
+def foreground_exe():
+    """Имя exe окна на переднем плане; без чтения памяти процесса."""
+    if sys.platform!="win32":return ""
+    from pathlib import PureWindowsPath
+    u=c.WinDLL("user32",winmode=0x800)
+    k=c.WinDLL("kernel32",winmode=0x800)
+    u.GetForegroundWindow.restype=w.HWND
+    u.GetWindowThreadProcessId.argtypes=[w.HWND,c.POINTER(w.DWORD)]
+    u.GetWindowThreadProcessId.restype=w.DWORD
+    k.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD];k.OpenProcess.restype=w.HANDLE
+    k.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,c.POINTER(w.DWORD)]
+    k.QueryFullProcessImageNameW.restype=w.BOOL
+    k.CloseHandle.argtypes=[w.HANDLE];k.CloseHandle.restype=w.BOOL
+    hwnd=u.GetForegroundWindow();pid=w.DWORD()
+    if not hwnd or not u.GetWindowThreadProcessId(hwnd,c.byref(pid)):return ""
+    handle=k.OpenProcess(0x1000,False,pid.value)
+    if not handle:return ""
+    try:
+        buf=c.create_unicode_buffer(32768);sz=w.DWORD(len(buf))
+        if k.QueryFullProcessImageNameW(handle,0,buf,c.byref(sz)):return PureWindowsPath(buf.value).name.casefold()
+        return ""
+    finally:k.CloseHandle(handle)

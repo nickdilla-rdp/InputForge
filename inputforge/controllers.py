@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, asdict
 import ctypes as c
 import ctypes.util
 import json
+import math
 from pathlib import Path
 import sys
 from .core import State, clamp
@@ -112,7 +113,7 @@ def load_sdl():
 class SDL:
     INIT=0x200|0x2000
     def __init__(self):
-        self.lib=load_sdl();self.opened={};self.closed=False
+        self.lib=load_sdl();self.opened={};self.closed=False;self.gyros=set()
         specs={
             "SetHint":(c.c_int,[c.c_char_p,c.c_char_p]),"InitSubSystem":(c.c_int,[c.c_uint32]),
             "QuitSubSystem":(None,[c.c_uint32]),"GetError":(c.c_char_p,[]),"JoystickUpdate":(None,[]),
@@ -132,6 +133,18 @@ class SDL:
         }
         for n,(restype,args) in specs.items():
             f=getattr(self.lib,"SDL_"+n);f.restype=restype;f.argtypes=args;setattr(self,n,f)
+        sensor_specs={
+            "GameControllerHasSensor":(c.c_int,[c.c_void_p,c.c_int]),
+            "GameControllerSetSensorEnabled":(c.c_int,[c.c_void_p,c.c_int,c.c_int]),
+            "GameControllerGetSensorData":(c.c_int,[c.c_void_p,c.c_int,c.POINTER(c.c_float),c.c_int]),
+            "GameControllerGetNumTouchpads":(c.c_int,[c.c_void_p]),
+            "GameControllerGetNumTouchpadFingers":(c.c_int,[c.c_void_p,c.c_int]),
+            "GameControllerGetTouchpadFinger":(c.c_int,[c.c_void_p,c.c_int,c.c_int,c.POINTER(c.c_uint8),c.POINTER(c.c_float),c.POINTER(c.c_float),c.POINTER(c.c_float)])
+        }
+        for n,(restype,args) in sensor_specs.items():
+            f=getattr(self.lib,"SDL_"+n,None)
+            if f:f.restype=restype;f.argtypes=args
+            setattr(self,n,f)
         self.SetHint(b"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS",b"1")
         if self.InitSubSystem(self.INIT)!=0:raise OSError(self.error())
         self.JoystickEventState(0);self.GameControllerEventState(0)
@@ -156,12 +169,14 @@ class SDL:
                 d=Device(key,name,family_for(name,typ),"SDL2" if controller else "HID",guid,bool(controller),
                          max(0,self.JoystickNumAxes(joy)),max(0,self.JoystickNumButtons(joy)),max(0,self.JoystickNumHats(joy)))
                 self.opened[key]=(d,joy,controller)
+                if controller and self.GameControllerHasSensor and self.GameControllerSetSensorEnabled and self.GameControllerGetSensorData and self.GameControllerHasSensor(controller,2):
+                    if self.GameControllerSetSensorEnabled(controller,2,1)==0:self.gyros.add(key)
             found.append(self.opened[key][0])
         for key in list(self.opened):
             if key not in {d.id for d in found}:self._close(key)
         return found
     def _close(self,key):
-        _,joy,pad=self.opened.pop(key)
+        _,joy,pad=self.opened.pop(key);self.gyros.discard(key)
         if pad:self.GameControllerClose(pad)
         else:self.JoystickClose(joy)
     def raw(self,key):
@@ -180,8 +195,17 @@ class SDL:
             raw=self.raw(device.id);return layout.state(raw) if raw is not None else None
         buttons=frozenset(k for i,k in enumerate(STANDARD_BUTTONS) if self.GameControllerGetButton(pad,i))
         a=[self.GameControllerGetAxis(pad,i) for i in range(6)]
+        gyro=();touch=()
+        if device.id in self.gyros:
+            values=(c.c_float*3)()
+            if self.GameControllerGetSensorData(pad,2,values,3)==0 and all(math.isfinite(v) for v in values):
+                gyro=tuple(clamp(v,-20.,20.) for v in values)
+        if self.GameControllerGetNumTouchpads and self.GameControllerGetNumTouchpadFingers and self.GameControllerGetTouchpadFinger and self.GameControllerGetNumTouchpads(pad)>0 and self.GameControllerGetNumTouchpadFingers(pad,0)>0:
+            held=c.c_uint8();x=c.c_float();y=c.c_float();pressure=c.c_float()
+            if self.GameControllerGetTouchpadFinger(pad,0,0,c.byref(held),c.byref(x),c.byref(y),c.byref(pressure))==0 and held.value and all(math.isfinite(v) for v in (x.value,y.value)):
+                touch=(clamp(x.value,0.,1.),clamp(y.value,0.,1.))
         return State(buttons,(axis(a[0]),-axis(a[1])),(axis(a[2]),-axis(a[3])),
-                     (clamp(a[4]/32767,0.,1.),clamp(a[5]/32767,0.,1.)))
+                     (clamp(a[4]/32767,0.,1.),clamp(a[5]/32767,0.,1.)),gyro,touch)
     def close(self):
         if self.closed:return
         for key in list(self.opened):self._close(key)

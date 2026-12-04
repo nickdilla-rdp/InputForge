@@ -17,3 +17,5 @@ InputForge: MIT, см. LICENSE. GUI использует Qt for Python (PySide6 
 TLS: truststore 0.10.5 (MIT, https://github.com/sethmlarson/truststore), certifi 2026.11.20 (MPL-2.0, https://github.com/certifi/python-certifi).
 
 SDL2 2.32.10 (zlib, https://github.com/libsdl-org/SDL/tree/release-2.32.10), DLL из pysdl2-dll 2.32.10 (https://pypi.org/project/pysdl2-dll/2.32.10/). Текст лицензии SDL2 — SDL2.txt.
+
+ViGEmClient 1.21.222.0 (MIT), закреплённый исходный код: https://github.com/nefarius/ViGEmClient/tree/b66d02d57e32cc8595369c53418b843e958649b4 . Текст лицензии в сборке: ViGEmClient.txt. Драйвер ViGEmBus не поставляется.

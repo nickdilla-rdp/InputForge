@@ -1,5 +1,6 @@
 """Современный русскоязычный интерфейс InputForge на Qt 6."""
 import copy
+import json
 import os
 import queue
 import sys
@@ -8,19 +9,22 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QPoint, QSize, QTranslator, QLibraryInfo, qInstallMessageHandler
+from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QPoint, QSize, QTranslator, QLibraryInfo, qInstallMessageHandler, QAbstractNativeEventFilter
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QRadialGradient, QShortcut, QKeySequence, QPalette
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
     QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget, QComboBox, QLineEdit, QSlider, QSpinBox,
-    QCheckBox, QScrollArea, QFileDialog, QMessageBox as QtMessageBox, QInputDialog, QDialog, QListWidget, QMenu, QSizePolicy)
+    QCheckBox, QScrollArea, QFileDialog, QMessageBox as QtMessageBox, QInputDialog, QDialog, QListWidget, QMenu, QSizePolicy, QSystemTrayIcon)
 from . import __version__, updater
-from .core import Profile, Binding, BUTTONS, TARGETS, Engine, State, curve, split_targets, source_buttons, chord_key, physical_pressed
+from .core import Profile, Binding, BUTTONS, TARGETS, Engine, State, curve, split_targets, source_buttons, chord_key, physical_pressed, VIRTUAL_BUTTONS, VIRTUAL_TARGETS, merge_states
 from .keypicker import KeyPicker, icon, summary, compact_name
 from .profiles import Library
-from .windows import SendOutput
-from .controllers import Controllers
+from .windows import SendOutput, foreground_exe
+from .controllers import Controllers, Device
 from .calibration import Calibration
 from .padart import PS_POS
+from .virtual import VirtualDevice, VirtualEngine, virtual_binding, load_client, DRIVER_URL
+from .keyboard_input import KeyboardSource
+from .sequences import SequenceDialog
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 BG="#101415"; PANEL="#191f21"; MUTED="#a1b0b1"; FG="#f1f7f5"; ACCENT="#79e6ce"; LINE="#344043"
@@ -69,6 +73,8 @@ QPushButton#primary:hover {background:#a1f5e3;}
 QPushButton#nav {text-align:left;background:transparent;border:1px solid transparent;color:#a1b0b1;padding:12px 13px;}
 QPushButton#nav:hover {color:#fff;background:#263032;}
 QPushButton#nav:checked {background:#293e3b;color:#a3f5df;border-color:#41625b;}
+QPushButton#category {padding:5px 2px;font-size:11px;background:#20282a;color:#a1b0b1;}
+QPushButton#category:checked {border-color:#79e6ce;background:#26413d;color:#f1f7f5;}
 QPushButton#chip {padding:5px 8px;font-size:12px;text-align:left;}
 QPushButton#chip:checked {border-color:#79e6ce;color:#79e6ce;background:#26413d;}
 QLineEdit,QComboBox,QSpinBox {background:#252e30;border:1px solid #3c494b;border-radius:8px;padding:8px;min-height:20px;selection-background-color:#41665f;}
@@ -203,22 +209,23 @@ class ResponsiveGroup(QFrame):
         self.updateGeometry()
 
 class ChordDialog(QDialog):
-    def __init__(self,host,initial=()):
-        super().__init__(host);self.host=host;self.keys=set(initial);self.capturing=False;self.was_running=False
-        self.setWindowTitle("Сочетание кнопок геймпада");self.resize(680,540)
-        l=layout(self,18,12);l.addWidget(label("Создайте сочетание","heading"));l.addWidget(label("Выберите от двух кнопок или запишите одновременное нажатие на геймпаде.","muted",True))
+    def __init__(self,host,initial=(),target_mode=False):
+        super().__init__(host);self.host=host;self.keys=set(initial);self.capturing=False;self.target_mode=target_mode
+        self.setWindowTitle("Кнопки виртуального геймпада" if target_mode else "Сочетание кнопок геймпада");self.resize(680,540)
+        l=layout(self,18,12);l.addWidget(label("Кнопки виртуального выхода" if target_mode else "Создайте сочетание","heading"));l.addWidget(label("Выберите одну или несколько кнопок виртуального контроллера." if target_mode else "Выберите от двух кнопок или запишите одновременное нажатие на геймпаде.","muted",True))
         body=QWidget();grid=QGridLayout(body);grid.setContentsMargins(0,0,0,0);grid.setSpacing(8);self.buttons={}
         for idx,(title,keys) in enumerate(PAD_GROUPS):
             box=QFrame();box.setObjectName("group");v=layout(box,7,5);v.addWidget(label(title,"eyebrow"))
             g=QGridLayout();g.setSpacing(4)
             for i,k in enumerate(keys):
-                b=Chip(host.pad_compact(k),lambda checked=False,k=k:self.toggle(k));b.setIcon(host.pad_icon(k));g.addWidget(b,i//2,i%2);self.buttons[k]=b
+                if target_mode and (k not in VIRTUAL_BUTTONS or (host.profile.output_mode=="xbox" and k=="Touchpad")):continue
+                b=Chip(host.target_pad_name(k) if target_mode else host.pad_compact(k),lambda checked=False,k=k:self.toggle(k));b.setIcon(host.target_pad_icon(k) if target_mode else host.pad_icon(k));g.addWidget(b,i//2,i%2);self.buttons[k]=b
             for col in range(2):g.setColumnStretch(col,1)
             v.addLayout(g);grid.addWidget(box,idx//2,idx%2)
         for col in range(2):grid.setColumnStretch(col,1)
         l.addWidget(scroll(body),1)
         self.status=label("","accent",True);l.addWidget(self.status)
-        r=row();self.capture_btn=button("Записать с геймпада",self.capture);r.addWidget(self.capture_btn);r.addWidget(button("Сбросить выбор",self.clear));r.addStretch();l.addLayout(r)
+        r=row();self.capture_btn=button("Записать с геймпада",self.capture);r.addWidget(self.capture_btn);self.capture_btn.setVisible(not target_mode);r.addWidget(button("Сбросить выбор",self.clear));r.addStretch();l.addLayout(r)
         r=row();r.addStretch();r.addWidget(button("Отмена",self.reject));self.ok=button("Назначить",self.accept,"primary");r.addWidget(self.ok);l.addLayout(r)
         self.timer=QTimer(self);self.timer.timeout.connect(self.poll);self.refresh()
     def toggle(self,k):
@@ -228,13 +235,13 @@ class ChordDialog(QDialog):
         self.end_capture();self.keys.clear();self.refresh()
     def refresh(self):
         for key,b in self.buttons.items():b.setChecked(key in self.keys)
-        self.status.setText(" + ".join(self.host.pad_name(k) for k in BUTTONS if k in self.keys) or "Ничего не выбрано")
-        self.ok.setEnabled(len(self.keys)>=2 and not self.capturing)
+        self.status.setText(" + ".join((self.host.target_pad_name(k) if self.target_mode else self.host.pad_name(k)) for k in BUTTONS if k in self.keys) or "Ничего не выбрано")
+        self.ok.setEnabled(len(self.keys)>=(1 if self.target_mode else 2) and not self.capturing)
     def capture(self):
         if self.capturing:self.end_capture();return
         self.host.stop();self.capturing=True;self.peak=set();self.neutral=False;self.capture_btn.setText("Остановить запись");self.timer.start(20);self.refresh();self.status.setText("Отпустите кнопки, затем нажмите сочетание…")
     def poll(self):
-        state=self.host.input.read(self.host.slot.currentData())
+        state=self.host.read_state()
         if state is None:self.status.setText("Подключите геймпад для записи.");return
         keys=physical_pressed(state,self.host.profile.deadzone)&set(BUTTONS)
         if not self.neutral:
@@ -306,6 +313,17 @@ class StickPlot(QWidget):
         p.setPen(QPen(QColor(ACCENT),1.7));p.setBrush(QColor(121,230,206,24));d=self.host.profile.deadzone*r;p.drawEllipse(c,d,d)
         x,y=getattr(self.host.state or State(),self.side);p.setBrush(QColor(ACCENT));p.drawEllipse(QPointF(c.x()+x*r,c.y()-y*r),6,6);p.end()
 
+class NativeInputFilter(QAbstractNativeEventFilter):
+    def __init__(self,host):super().__init__();self.host=host
+    def nativeEventFilter(self,event_type,message):
+        if sys.platform!="win32":return False,0
+        import ctypes as c
+        from ctypes import wintypes
+        msg=wintypes.MSG.from_address(int(message))
+        if msg.message==0xff and self.host.keyboard_source:self.host.keyboard_source.handle_raw(msg.lParam)
+        if msg.message==0x312 and msg.wParam==0x4946:self.host.stop();return True,0
+        return False,0
+
 class App(QMainWindow):
     def __init__(self,smoke=False):
         super().__init__();self.smoke=smoke;self.temp=tempfile.TemporaryDirectory() if smoke else None
@@ -317,6 +335,9 @@ class App(QMainWindow):
             self.library=Library(self.directory/"recovery")
         self.profile=copy.deepcopy(self.library.items[self.library.active]);self.selected="A";self.syncing=False;self.dirty=False
         self.state=None;self.engine=None;self.running=False;self.events=queue.Queue();self.update_busy=False;self.last_visual=0
+        self.virtual_source_ids=None;self.keyboard_source=None;self.hotkey=False;self.last_foreground="";self.last_process_scan=0.
+        try:self.keyboard_source=KeyboardSource()
+        except OSError:pass
         self.input=Controllers(self.directory);self.family="generic";self.devices=[];self.last_scan=0.;self.selected_device=None
         self.setWindowTitle(f"InputForge · Студия управления — {__version__}");self.setWindowIcon(QIcon(str(ASSETS/"inputforge.ico")))
         screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1360,screen.width()-38),min(840,screen.height()-50));self.setMinimumSize(850,610)
@@ -326,7 +347,7 @@ class App(QMainWindow):
         self.nav={};self.pages=QStackedWidget()
         for i,t in enumerate(("Раскладка","Стики и мышь","Мои профили","Диагностика","Настройки")):
             b=button(t,lambda checked=False,i=i:self.show_page(i),"nav",True);self.nav[i]=b;s.addWidget(b)
-        s.addStretch();s.addWidget(button("↻  Обновления",lambda:self.show_page(4),"nav"));s.addWidget(label("Бесплатно. Без рекламы.","muted",True));s.addWidget(label(f"Версия {__version__}","eyebrow"))
+        s.addStretch();s.addWidget(button("Свернуть в трей",self.hide_to_tray,"nav"));s.addWidget(button("↻  Обновления",lambda:self.show_page(4),"nav"));s.addWidget(label("Бесплатно. Без рекламы.","muted",True));s.addWidget(label(f"Версия {__version__}","eyebrow"))
         main=QWidget();shell.addWidget(main,1);m=layout(main,20,13)
         top=row();self.page_title=label("Раскладка","title");top.addWidget(self.page_title,1)
         self.save_btn=button("Сохранить",self.save);top.addWidget(self.save_btn)
@@ -338,6 +359,13 @@ class App(QMainWindow):
         m.addWidget(self.pages,1);self.note=label(self.load_error or "Подключите геймпад или настройте профиль заранее.","muted",True);m.addWidget(self.note)
         self.build_mapping();self.build_sticks();self.build_profiles();self.build_monitor();self.build_settings()
         self.refresh_profiles();self.populate();self.show_page(0);self.refresh_devices()
+        self.native_filter=NativeInputFilter(self);QApplication.instance().installNativeEventFilter(self.native_filter)
+        self.setup_tray()
+        if sys.platform=="win32" and not smoke:
+            import ctypes as c
+            self.hotkey_user32=c.WinDLL("user32",winmode=0x800);self.hotkey_user32.RegisterHotKey.argtypes=[c.c_void_p,c.c_int,c.c_uint,c.c_uint]
+            self.hotkey=bool(self.hotkey_user32.RegisterHotKey(int(self.winId()),0x4946,0x4003,0x77))
+
         for key in ("F8","Esc"):
             short=QShortcut(QKeySequence(key),self);short.activated.connect(self.stop)
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(8)
@@ -352,40 +380,68 @@ class App(QMainWindow):
         if "+" in key:return " + ".join(self.pad_compact(k) for k in source_buttons(key))
         return PS_COMPACT.get(key,self.compact.get(key,key)) if self.family=="ps" else self.compact.get(key,key)
     def pad_icon(self,key):return icon(key,"ps" if self.family=="ps" else "pad")
-    def binding(self,key):return self.profile.bindings.get(key,Binding())
+    def binding_table(self):return self.profile.bindings if self.profile.output_mode=="keyboard" else self.profile.virtual_bindings
+    def binding(self,key):
+        return self.profile.bindings.get(key,Binding()) if self.profile.output_mode=="keyboard" else virtual_binding(self.profile,key)
+    def target_pad_name(self,key):
+        return PS_NAMES.get(key,name(key)) if self.profile.output_mode=="ds4" else name(key)
+    def target_pad_icon(self,key):return icon(key,"ps" if self.profile.output_mode=="ds4" else "pad")
+    def output_changed(self,*_):
+        if self.syncing:return
+        self.stop();self.profile.output_mode=self.output_mode.currentData();self.select(self.selected);self.changed()
+    def restore_virtual(self):
+        self.binding_table().pop(self.selected,None);self.select(self.selected);self.changed()
+
     def action_name(self,b):
+        if b.sequence:return f"Последовательность · {len(b.sequence)} шаг."
         if b.profile_id=="next":return "Следующий профиль"
         if b.profile_id=="previous":return "Предыдущий профиль"
         if b.profile_id:return "Профиль: "+(self.library.items[b.profile_id].name if b.profile_id in self.library.items else "не найден")
+        if b.target and all(k.startswith("V:") for k in split_targets(b.target)):
+            return " + ".join(self.target_pad_name(k[2:]) for k in split_targets(b.target))
         return output(b.target)
     def build_mapping(self):
         p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
         w,c=card(14);l.addWidget(w,3);self.pad_heading=label("Ваш контроллер","heading");c.addWidget(self.pad_heading)
         c.addWidget(label("Выберите кнопку на изображении или в группе.","muted",True))
-        self.diagram=Controller(self);self.diagram.setMinimumHeight(155);self.diagram.setMaximumHeight(290);c.addWidget(self.diagram,2)
+        self.diagram=Controller(self);self.diagram.setMinimumHeight(165);c.addWidget(self.diagram,1)
         self.compact={**{f"{prefix} {d}":a for prefix in ("D-pad","Left","Right") for d,a in zip(("Up","Down","Left","Right"),"↑↓←→")},"Start":"Меню","Back":"Назад","Guide":"Guide","Touchpad":"Тачпад","Misc":"Доп.","Paddle1":"P1","Paddle2":"P2","Paddle3":"P3","Paddle4":"P4"}
-        self.chips={};body=QWidget();body.setObjectName("mappingBody");grid=QGridLayout(body);grid.setContentsMargins(0,0,0,0);grid.setSpacing(7)
+        # Восемь компактных вкладок; только четыре кнопки выбранной группы
+        # занимают высоту. Полноразмерное изображение получает всё свободное место.
+        self.chips={};self.category_buttons=[];self.category_by_key={};self.group_pages=QStackedWidget()
+        self.group_pages.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed);self.group_pages.setFixedHeight(46)
+        tabs=QGridLayout();tabs.setSpacing(5)
+        categories=("Крестовина","Основные","L / R","Share · L3","Левый стик","Правый стик","Системные","Лепестки")
         for idx,(title,keys) in enumerate(PAD_GROUPS):
-            box=ResponsiveGroup();v=layout(box,6,4);v.addWidget(label(title,"eyebrow"));g=QGridLayout();g.setSpacing(4);widgets=[]
+            t=button(categories[idx],lambda checked=False,idx=idx:self.choose_group(idx),"category",True)
+            t.setToolTip(title);t.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed);t.setMinimumHeight(30)
+            tabs.addWidget(t,idx//4,idx%4);self.category_buttons.append(t)
+            box=QFrame();box.setObjectName("group");g=QGridLayout(box);g.setContentsMargins(6,6,6,6);g.setSpacing(5)
             for i,k in enumerate(keys):
-                b=Chip(k,lambda checked=False,k=k:self.select(k));b.setIcon(self.pad_icon(k));g.addWidget(b,i//2,i%2);self.chips[k]=b;widgets.append(b)
-            for i in range(len(keys),4):
-                blank=QWidget();blank.setFixedHeight(27);blank.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed);g.addWidget(blank,i//2,i%2);widgets.append(blank)
-            for col in range(2):g.setColumnStretch(col,1)
-            v.addLayout(g);grid.addWidget(box,idx//2,idx%2);box.setup_grid(g,widgets)
-        for col in range(2):grid.setColumnStretch(col,1)
-        mapping_scroll=scroll(body);mapping_scroll.setObjectName("mappingScroll");mapping_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);mapping_scroll.setMinimumHeight(150);c.addWidget(mapping_scroll,3)
+                self.category_by_key[k]=idx
+                b=Chip(k,lambda checked=False,k=k:self.select(k));b.setFixedHeight(32);b.setIcon(self.pad_icon(k));g.addWidget(b,0,i);self.chips[k]=b
+            for i in range(len(keys),4):g.addWidget(QWidget(),0,i)
+            for col in range(4):g.setColumnStretch(col,1)
+            self.group_pages.addWidget(box)
+        for col in range(4):tabs.setColumnStretch(col,1)
+        c.addLayout(tabs);c.addWidget(self.group_pages)
+        self.choose_group(1)
         chords=QFrame();chords.setObjectName("group");r=layout(chords,7,7,True);self.chord_combo=Combo();self.chord_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.chord_combo.setMinimumContentsLength(10);self.chord_combo.currentIndexChanged.connect(self.choose_chord);r.addWidget(self.chord_combo,1)
         r.addWidget(button("＋ Сочетание",self.add_chord));c.addWidget(chords)
         w,outer=card(12);w.setMinimumWidth(245);w.setMaximumWidth(340);l.addWidget(w,2)
         editor_body=QWidget();editor_body.setObjectName("editorBody");e=layout(editor_body,4,10)
         editor_scroll=scroll(editor_body);editor_scroll.setObjectName("mappingScroll");editor_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);outer.addWidget(editor_scroll)
+        e.addWidget(label("ТИП ВЫХОДА","eyebrow"));self.output_mode=Combo()
+        for caption,value in (("Клавиатура / мышь","keyboard"),("Виртуальный Xbox 360","xbox"),("Виртуальный DualShock 4","ds4")):self.output_mode.addItem(caption,value)
+        self.output_mode.currentIndexChanged.connect(self.output_changed);e.addWidget(self.output_mode)
         e.addWidget(label("НАЗНАЧЕНИЕ","eyebrow"));source=row(6);self.selected_icon=QLabel();source.addWidget(self.selected_icon);self.selected_title=label("A","heading",True);source.addWidget(self.selected_title,1);e.addLayout(source)
         e.addWidget(label("Действие кнопки","heading",True))
-        self.target_value="";self.profile_action=""
+        self.target_value="";self.profile_action="";self.sequence_steps=[]
         self.target_icons=QHBoxLayout();self.target_icons.setSpacing(4);e.addLayout(self.target_icons)
         self.target_caption=label("Не назначено","accent",True);e.addWidget(self.target_caption)
-        e.addWidget(button("Клавиатура и мышь…",self.pick,"primary"));e.addWidget(button("Переключить профиль…",self.pick_profile))
+        self.pick_btn=button("Клавиатура и мышь…",self.pick,"primary");e.addWidget(self.pick_btn);e.addWidget(button("Переключить профиль…",self.pick_profile));e.addWidget(button("Последовательность…",self.pick_sequence))
+        self.virtual_hint=label("Виртуальный выход требует отдельно установленного ViGEmBus. Аналоговые оси передаются напрямую, пока не переопределены.","muted",True);e.addWidget(self.virtual_hint)
+        self.driver_btn=button("О драйвере виртуального выхода…",self.show_driver);e.addWidget(self.driver_btn)
         e.addSpacing(2);e.addWidget(label("Когда срабатывает","eyebrow"))
         self.mode=Combo()
         for k,(t,_) in MODES.items():self.mode.addItem(t,k)
@@ -393,7 +449,11 @@ class App(QMainWindow):
         self.mode_desc=label("","muted",True);e.addWidget(self.mode_desc)
         self.delay=QSpinBox();self.delay.setRange(100,1500);self.delay.setSuffix(" мс");self.delay.setSingleStep(50);self.delay.valueChanged.connect(self.edit);e.addWidget(self.delay)
         self.valid=label("","accent",True);self.valid.setVisible(False);e.addWidget(self.valid);e.addStretch()
+        self.restore_btn=button("Восстановить прямой ввод",self.restore_virtual);outer.addWidget(self.restore_btn)
         outer.addWidget(button("Очистить назначение",lambda:self.set_target("")))
+    def choose_group(self,i):
+        self.group_pages.setCurrentIndex(i)
+        for n,b in enumerate(self.category_buttons):b.setChecked(i==n)
     def choose_chord(self,i):
         key=self.chord_combo.itemData(i)
         if key and not self.syncing:self.select(key)
@@ -403,14 +463,34 @@ class App(QMainWindow):
         dialog.deleteLater()
     def refresh_chords(self):
         self.chord_combo.blockSignals(True);self.chord_combo.clear();self.chord_combo.addItem("Сочетания геймпада",None)
-        keys=[k for k in self.profile.bindings if "+" in k]
+        keys=[k for k in self.binding_table() if "+" in k]
         if "+" in self.selected and self.selected not in keys:keys.append(self.selected)
         for k in keys:self.chord_combo.addItem(self.pad_compact(k)+"  ·  "+self.action_name(self.binding(k)),k)
         self.chord_combo.setCurrentIndex(max(0,self.chord_combo.findData(self.selected)));self.chord_combo.blockSignals(False)
+    def pick_target(self,value):
+        if self.profile.output_mode!="keyboard":
+            dialog=ChordDialog(self,[k[2:] for k in split_targets(value) if k.startswith("V:")],target_mode=True)
+            result="+".join("V:"+k for k in VIRTUAL_BUTTONS if k in dialog.keys) if dialog.exec() else None
+        else:
+            dialog=KeyPicker(self,split_targets(value))
+            result="+".join(dialog.keys) if dialog.exec() else None
+        dialog.deleteLater();return result
     def pick(self):
-        dialog=KeyPicker(self,split_targets(self.target_value))
-        if dialog.exec():self.set_target("+".join(dialog.keys))
+        result=self.pick_target(self.target_value)
+        if result is not None:self.set_target(result)
+    def pick_sequence(self):
+        dialog=SequenceDialog(self,self.sequence_steps,self.pick_target)
+        if dialog.exec():
+            self.target_value="";self.profile_action="";self.sequence_steps=copy.deepcopy(dialog.steps)
+            self.syncing=True
+            if self.mode.currentData() not in ("hold","long","double"):self.mode.setCurrentIndex(self.mode.findData("hold"))
+            self.syncing=False;self.render_target();self.edit()
         dialog.deleteLater()
+    def show_driver(self):
+        if QMessageBox.question(self,"Необязательный виртуальный драйвер",
+            "ViGEmBus — архивированный сторонний драйвер, разработчик прекратил поддержку. InputForge не устанавливает его автоматически. Обычные назначения работают без него. Открыть официальный последний релиз без автообновлятора?")==QMessageBox.StandardButton.Yes:
+            webbrowser.open(DRIVER_URL)
+
     def pick_profile(self):
         dialog=QDialog(self);dialog.setWindowTitle("Переключение профиля");dialog.setMinimumWidth(380);l=layout(dialog,18,12)
         l.addWidget(label("Какой профиль включить?","heading"));l.addWidget(label("Раскладка продолжит работать после переключения.","muted",True))
@@ -421,61 +501,76 @@ class App(QMainWindow):
         if dialog.exec():self.set_profile_action(choice.currentData())
         dialog.deleteLater()
     def set_profile_action(self,value):
-        self.target_value="";self.profile_action=value;self.syncing=True
+        self.target_value="";self.sequence_steps=[];self.profile_action=value;self.syncing=True
         if self.mode.currentData() not in ("hold","long","double"):self.mode.setCurrentIndex(self.mode.findData("hold"))
         self.syncing=False;self.render_target();self.edit()
     def set_target(self,value):
         Binding(value).validate()
-        self.target_value=value;self.profile_action="";self.render_target();self.edit()
+        self.target_value=value;self.profile_action="";self.sequence_steps=[];self.render_target();self.edit()
     def render_target(self):
         keys=split_targets(self.target_value)
-        self.target_caption.setText(self.action_name(Binding(self.target_value,profile_id=self.profile_action)))
+        self.target_caption.setText(self.action_name(Binding(self.target_value,profile_id=self.profile_action,sequence=self.sequence_steps)))
         while self.target_icons.count():
             item=self.target_icons.takeAt(0);widget=item.widget()
             if widget:widget.hide();widget.deleteLater()
         if self.profile_action:self.target_icons.addWidget(label("↻","heading"))
+        if self.sequence_steps:self.target_icons.addWidget(label("▶  "+str(len(self.sequence_steps)),"heading"))
         for k in keys[:4]:
-            w=QLabel();w.setPixmap(icon(k).pixmap(QSize(36,28)));w.setToolTip(compact_name(k));self.target_icons.addWidget(w);w.show()
+            w=QLabel();w.setPixmap((self.target_pad_icon(k[2:]) if k.startswith("V:") else icon(k)).pixmap(QSize(36,28)));w.setToolTip(self.target_pad_name(k[2:]) if k.startswith("V:") else compact_name(k));self.target_icons.addWidget(w);w.show()
         if len(keys)>4:self.target_icons.addWidget(label(f"+{len(keys)-4}","muted"))
-        if not keys and not self.profile_action:self.target_icons.addWidget(label("—","muted"))
+        if not keys and not self.profile_action and not self.sequence_steps:
+            direct=self.profile.output_mode!="keyboard" and self.selected not in self.binding_table() and (self.selected in ("LT","RT") or self.selected.startswith(("Left ","Right ")))
+            self.target_icons.addWidget(label("Аналоговый вход" if direct else "—","muted"))
+            if direct:self.target_caption.setText("Прямая передача оси")
         self.target_icons.addStretch()
     def select(self,k):
         try:
             if chord_key(source_buttons(k))!=k:return
         except ValueError:return
-        self.selected=k;self.syncing=True;b=self.binding(k);self.selected_title.setText(self.pad_name(k))
+        self.selected=k;self.syncing=True;b=self.binding(k)
+        virtual=self.profile.output_mode!="keyboard";self.output_mode.setCurrentIndex(self.output_mode.findData(self.profile.output_mode))
+        self.pick_btn.setText("Кнопки виртуального геймпада…" if virtual else "Клавиатура и мышь…")
+        self.virtual_hint.setVisible(virtual);self.driver_btn.setVisible(virtual);self.restore_btn.setVisible(virtual)
+
+        if k in self.category_by_key:self.choose_group(self.category_by_key[k])
+        self.selected_title.setText(self.pad_name(k))
         self.selected_icon.setPixmap(self.pad_icon(k).pixmap(QSize(44,34)) if "+" not in k else QPixmap());self.selected_icon.setVisible("+" not in k)
-        self.target_value=b.target;self.profile_action=b.profile_id;self.render_target();self.sync_editor();self.mode.setCurrentIndex(self.mode.findData(b.mode));self.delay.setValue(b.delay_ms);self.syncing=False
+        self.target_value=b.target;self.profile_action=b.profile_id;self.sequence_steps=copy.deepcopy(b.sequence);self.render_target();self.sync_editor();self.mode.setCurrentIndex(self.mode.findData(b.mode));self.delay.setValue(b.delay_ms);self.syncing=False
         self.sync_editor();self.refresh_chips()
     def sync_editor(self):
         # Для смены профиля доступны только одноразовые действия.
         mode=self.mode.currentData() or "hold"
         self.mode.blockSignals(True);self.mode.clear()
         for k,(t,_) in MODES.items():
-            if not self.profile_action or k in ("hold","long","double"):self.mode.addItem("Нажатие" if self.profile_action and k=="hold" else t,k)
+            if not (self.profile_action or self.sequence_steps) or k in ("hold","long","double"):self.mode.addItem("Нажатие" if (self.profile_action or self.sequence_steps) and k=="hold" else t,k)
         self.mode.setCurrentIndex(max(0,self.mode.findData(mode)));self.mode.blockSignals(False)
-        mode=self.mode.currentData();self.mode_desc.setText("Переключает один раз за нажатие." if self.profile_action and mode=="hold" else MODES[mode][1]);self.delay.setVisible(mode in ("double","long"))
+        mode=self.mode.currentData();self.mode_desc.setText("Запускает одно действие за нажатие." if (self.profile_action or self.sequence_steps) and mode=="hold" else MODES[mode][1]);self.delay.setVisible(mode in ("double","long"))
     def edit(self,*_):
         if self.syncing:return
-        self.sync_editor();b=Binding(self.target_value,self.mode.currentData(),self.delay.value(),self.profile_action)
+        self.sync_editor();b=Binding(self.target_value,self.mode.currentData(),self.delay.value(),self.profile_action,copy.deepcopy(self.sequence_steps))
         try:b.validate()
         except ValueError as exc:self.valid.setText(str(exc));self.valid.setVisible(True);return
         previous=self.binding(self.selected)
-        if b.target or b.profile_id:self.profile.bindings[self.selected]=b
-        else:self.profile.bindings.pop(self.selected,None)
+        if self.profile.output_mode!="keyboard":
+            if any(k not in VIRTUAL_TARGETS for k in split_targets(b.target)+tuple(k for step in b.sequence for k in split_targets(step["target"]))):
+                self.valid.setText("Выберите кнопки виртуального геймпада.");self.valid.setVisible(True);return
+            self.binding_table()[self.selected]=b
+        elif b.target or b.profile_id or b.sequence:self.binding_table()[self.selected]=b
+        else:self.binding_table().pop(self.selected,None)
         # Назначение направления правого стика отключает конкурирующий вывод мыши.
-        if (b.target or b.profile_id) and any(k.startswith("Right ") for k in source_buttons(self.selected)) and self.profile.mouse_enabled:
+        if (b.target or b.profile_id or b.sequence) and self.profile.output_mode=="keyboard" and any(k.startswith("Right ") for k in source_buttons(self.selected)) and self.profile.mouse_enabled:
             self.profile.mouse_enabled=False
             if hasattr(self,"mouse"):
                 self.syncing=True;self.mouse.setChecked(False);self.syncing=False
         self.refresh_chips()
         if b!=previous:self.changed()
-        if (b.target or b.profile_id) and any(k.startswith("Right ") for k in source_buttons(self.selected)):
+        if (b.target or b.profile_id or b.sequence) and self.profile.output_mode=="keyboard" and any(k.startswith("Right ") for k in source_buttons(self.selected)):
             self.note.setText("Направление правого стика назначено. Управление курсором можно включить в «Стики и мышь».")
     def refresh_chips(self):
         for k,b in self.chips.items():
             binding=self.binding(k);t=self.action_name(binding);short=t if len(t)<9 else t[:7]+"…"
-            b.caption(f"{self.pad_compact(k)} · {short if binding.target or binding.profile_id else '—'}");b.setChecked(k in source_buttons(self.selected))
+            direct=self.profile.output_mode!="keyboard" and k not in self.binding_table() and (k in ("LT","RT") or k.startswith(("Left ","Right ")))
+            b.caption(f"{self.pad_compact(k)} · {short if binding.target or binding.profile_id or binding.sequence else ('Ось' if direct else '—')}");b.setChecked(k in source_buttons(self.selected))
             b.setToolTip(f"{self.pad_name(k)} → {t}");b.setAccessibleName(f"{self.pad_name(k)}: {t}");b.setIcon(self.pad_icon(k))
         self.refresh_chords();self.diagram.update()
         self.valid.setVisible(False)
@@ -494,6 +589,13 @@ class App(QMainWindow):
         self.mouse.toggled.connect(lambda v:self.flag("mouse_enabled",v));self.invert.toggled.connect(lambda v:self.flag("invert_y",v));c.addWidget(self.mouse);c.addWidget(self.invert);c.addStretch()
         c.addWidget(button("Восстановить настройки стиков",self.reset_sticks))
         w,c=card();l.addWidget(w,1);c.addWidget(label("Проверка в реальном времени","heading",True));c.addWidget(label("Круг — мёртвая зона. Двигайте правый стик.","muted",True));self.stick=StickPlot(self);c.addWidget(self.stick,1)
+        c.addWidget(label("Датчики · при поддержке SDL2","heading"));self.gyro=QCheckBox("Гироскоп управляет мышью");self.touch=QCheckBox("Тачпад управляет мышью")
+        for key,box in (("gyro_mouse",self.gyro),("touch_mouse",self.touch)):
+            box.toggled.connect(lambda v,k=key:self.flag(k,v));c.addWidget(box)
+        for key,t,low,high in (("gyro_gain","Чувствительность гироскопа",50,2000),("touch_gain","Чувствительность тачпада",100,3000)):
+            rr=row();rr.addWidget(label(t),1);v=label("","accent");rr.addWidget(v);c.addLayout(rr)
+            slider=QSlider(Qt.Orientation.Horizontal);slider.setRange(low,high);slider.valueChanged.connect(lambda n,k=key:self.slider_changed(k,n));c.addWidget(slider);self.sliders[key]=(slider,1);self.values[key]=v
+        self.sensor_info=label("Гироскоп: — · Тачпад: —","muted",True);c.addWidget(self.sensor_info)
     def slider_changed(self,k,value):
         self.values[k].setText(f"{value:.0%}" if k=="deadzone" else f"{value:.2f}" if k=="exponent" else str(int(value)))
         if not self.syncing:setattr(self.profile,k,value);self.changed()
@@ -502,7 +604,7 @@ class App(QMainWindow):
         if not self.syncing:setattr(self.profile,k,v);self.changed()
     def reset_sticks(self):
         d=Profile.default()
-        for k in list(self.sliders)+["mouse_enabled","invert_y"]:setattr(self.profile,k,getattr(d,k))
+        for k in list(self.sliders)+["mouse_enabled","invert_y","gyro_mouse","touch_mouse"]:setattr(self.profile,k,getattr(d,k))
         self.populate();self.changed()
     def build_profiles(self):
         p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
@@ -510,7 +612,7 @@ class App(QMainWindow):
         self.profile_list=QListWidget();self.profile_list.currentRowChanged.connect(self.list_selected);c.addWidget(self.profile_list,1)
         c.addWidget(button("＋  Новый профиль",self.new_profile,"primary"))
         w,c=card();l.addWidget(w,1);c.addWidget(label("Управление профилем","heading"));c.addWidget(label("Профили хранятся на этом компьютере.","muted",True))
-        for text,act in (("Переименовать",self.rename),("Создать копию",self.duplicate),("Импорт из файла",self.import_profile),("Экспорт в файл",self.export),("Восстановить раскладку",self.defaults),("Удалить профиль",self.delete_profile)):
+        for text,act in (("Переименовать",self.rename),("Создать копию",self.duplicate),("Привязка к игре / процессу…",self.configure_process),("Импорт из файла",self.import_profile),("Экспорт в файл",self.export),("Восстановить раскладку",self.defaults),("Удалить профиль",self.delete_profile)):
             c.addWidget(button(text,act))
         c.addStretch()
     def refresh_profiles(self):
@@ -527,32 +629,33 @@ class App(QMainWindow):
         if not self.save():self.refresh_profiles();return
         self.stop();self.library.active=key;self.profile=copy.deepcopy(self.library.items[key]);self.refresh_profiles();self.populate();self.save()
     def perform_profile_action(self,action):
-        # Старый Engine уже отпустил клавиши. Новый не срабатывает до
-        # отпускания всех физических кнопок, исключая циклическую смену.
         old=self.library.active;ids=list(self.library.items)
         target=ids[(ids.index(old)+(1 if action=="next" else -1))%len(ids)] if action in ("next","previous") else action
-        output_device=self.engine.output
         if target not in self.library.items:
-            self.engine=Engine(output_device,copy.deepcopy(self.engine.profile),wait_neutral=True)
-            self.note.setText("Профиль назначения удалён или не импортирован.");return
-        if target==old:
-            self.engine=Engine(output_device,copy.deepcopy(self.engine.profile),wait_neutral=True)
-            return
+            self.engine.wait_neutral=True;self.note.setText("Профиль назначения удалён или не импортирован.");return
+        if target==old:self.engine.wait_neutral=True;return
         if not self.save():self.stop();return
+        previous=self.engine
         self.library.active=target;self.profile=copy.deepcopy(self.library.items[target]);self.selected="A"
         self.refresh_profiles();self.populate()
         if not self.save():self.stop();return
-        self.engine=Engine(output_device,copy.deepcopy(self.profile),wait_neutral=True)
-        self.note.setText("Активный профиль: "+self.profile.name+" · раскладка работает.")
+        try:
+            previous.reset()
+            same=previous.profile.output_mode==self.profile.output_mode
+            if isinstance(previous,VirtualEngine) and not same:previous.close();self.virtual_source_ids=None
+            self.engine=self.make_engine(self.profile,wait_neutral=True,output_device=previous.output if same else None)
+            self.slot.setEnabled(self.profile.output_mode=="keyboard")
+            self.note.setText("Активный профиль: "+self.profile.name+" · раскладка работает.")
+        except (OSError,ValueError) as exc:self.stop();self.note.setText(str(exc))
     def populate(self):
         self.select(self.selected);self.syncing=True
         for k,(slider,scale) in self.sliders.items():
             n=getattr(self.profile,k);slider.setValue(round(n*scale));self.slider_changed(k,n)
-        self.mouse.setChecked(self.profile.mouse_enabled);self.invert.setChecked(self.profile.invert_y);self.syncing=False
+        self.mouse.setChecked(self.profile.mouse_enabled);self.invert.setChecked(self.profile.invert_y);self.gyro.setChecked(self.profile.gyro_mouse);self.touch.setChecked(self.profile.touch_mouse);self.syncing=False
     def save(self,*_):
         try:
             # Незаконченный текст не должен незаметно теряться.
-            Binding(self.target_value,self.mode.currentData(),self.delay.value(),self.profile_action).validate()
+            Binding(self.target_value,self.mode.currentData(),self.delay.value(),self.profile_action,copy.deepcopy(self.sequence_steps)).validate()
             self.profile.validate();self.library.items[self.library.active]=copy.deepcopy(self.profile);self.library.flush();self.dirty=False;self.note.setText("Профиль сохранён.");return True
         except Exception as exc:QMessageBox.warning(self,"Не удалось сохранить",str(exc));return False
     def new_profile(self,*_):
@@ -592,7 +695,7 @@ class App(QMainWindow):
         self.live=label("Контроллер не подключён","muted",True);c.addWidget(self.live)
         self.raw_live=label("","muted",True);c.addWidget(self.raw_live)
         buttons=row();self.scan_btn=button("Обновить список",self.refresh_devices);buttons.addWidget(self.scan_btn)
-        self.calibrate_btn=button("Настроить кнопки и оси…",self.calibrate);self.calibrate_btn.setVisible(False);buttons.addWidget(self.calibrate_btn);buttons.addStretch();c.addLayout(buttons)
+        self.calibrate_btn=button("Настроить кнопки и оси…",self.calibrate);self.calibrate_btn.setVisible(False);buttons.addWidget(self.calibrate_btn);self.keyboard_config_btn=button("Назначить клавиатуру и мышь…",self.configure_keyboard);self.keyboard_config_btn.setVisible(False);buttons.addWidget(self.keyboard_config_btn);buttons.addStretch();c.addLayout(buttons)
         plots=row();self.monitors=[]
         for side,t in (("left","Левый стик"),("right","Правый стик")):
             box=QWidget();v=layout(box);v.addWidget(label(t,"eyebrow"));plot=StickPlot(self,side);self.monitors.append(plot);v.addWidget(plot,1);plots.addWidget(box,1)
@@ -601,34 +704,116 @@ class App(QMainWindow):
         p=QWidget();l=layout(p);self.pages.addWidget(p);w,c=card();l.addWidget(w)
         c.addWidget(label("Обновления InputForge","heading"));c.addWidget(label(f"Установленная версия: {__version__}. Обновления загружаются из официального GitHub, профили сохраняются.","muted",True))
         self.update_btn=button("Проверить обновления",self.check_update,"primary");c.addWidget(self.update_btn)
-        c.addSpacing(16);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Поддержка SDL2 (включая PlayStation, Xbox и совместимые HID-геймпады), резерв WinMM/XInput. Вывод клавиатуры и мыши.","muted",True))
+        c.addSpacing(10);c.addWidget(label("Автопереключение","heading"))
+        self.auto_profiles=QCheckBox("Автоматически включать привязанный профиль при смене активной игры")
+        try:self.auto_profiles.setChecked(bool(json.loads((self.directory/"settings.json").read_text(encoding="utf-8")).get("auto_profiles",False)))
+        except (OSError,ValueError,AttributeError):pass
+        self.auto_profiles.toggled.connect(self.save_settings);c.addWidget(self.auto_profiles)
+        c.addWidget(label("Привязки задаются в «Мои профили». Работает только после активации раскладки, не запускает игры.","muted",True));c.addSpacing(8);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Поддержка SDL2 (включая PlayStation, Xbox и совместимые HID-геймпады), резерв WinMM/XInput. Вывод клавиатуры и мыши.","muted",True))
         c.addWidget(button("Открыть релизы в браузере",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/releases")));c.addWidget(button("Открыть страницу проекта",lambda:webbrowser.open(f"https://github.com/{updater.REPO}")));c.addWidget(button("Лицензии и исходный код Qt",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/blob/main/licenses/NOTICE.md")));c.addStretch()
+    def configure_keyboard(self):
+        self.stop();dialog=QDialog(self);dialog.setWindowTitle("Клавиатура и мышь → геймпад");dialog.setMinimumWidth(510);l=layout(dialog,18,12)
+        l.addWidget(label("Кнопки клавиатуры и мыши","heading"));l.addWidget(label("Выберите действие физического ввода. Исходные события Windows не подавляются.","muted",True))
+        mapping=dict(self.profile.keyboard_input)
+        selection=Combo()
+        for k in BUTTONS:selection.addItem(self.pad_name(k),k)
+        l.addWidget(selection)
+        current=label("","accent",True);l.addWidget(current)
+        def refresh(*_):current.setText(output(mapping.get(selection.currentData(),"")))
+        def pick():
+            picker=KeyPicker(dialog,split_targets(mapping.get(selection.currentData(),"")))
+            if picker.exec():
+                if any(k.startswith("Wheel") for k in picker.keys):QMessageBox.warning(dialog,"Недоступный вход","Колесо пока доступно только как выход.")
+                else:mapping[selection.currentData()]="+".join(picker.keys);refresh()
+            picker.deleteLater()
+        def clear():mapping.pop(selection.currentData(),None);refresh()
+        selection.currentIndexChanged.connect(refresh);refresh()
+        r=row();r.addWidget(button("Выбрать клавиши…",pick,"primary"));r.addWidget(button("Очистить",clear));l.addLayout(r)
+        mouse=QCheckBox("Движение мыши управляет правым стиком");mouse.setChecked(self.profile.mouse_to_stick);l.addWidget(mouse)
+        l.addWidget(label("Чувствительность: количество отсчётов мыши для полного отклонения","muted",True))
+        scale=QSpinBox();scale.setRange(1,1000);scale.setValue(round(self.profile.mouse_scale));l.addWidget(scale)
+        r=row();r.addStretch();r.addWidget(button("Отмена",dialog.reject));r.addWidget(button("Сохранить",dialog.accept,"primary"));l.addLayout(r)
+        if dialog.exec():
+            self.profile.keyboard_input=mapping;self.profile.mouse_to_stick=mouse.isChecked();self.profile.mouse_scale=scale.value();self.changed();self.save()
+        dialog.deleteLater()
+    def configure_process(self):
+        t,ok=QInputDialog.getText(self,"Привязка к приложению","Имена EXE через точку с запятой (например, game.exe):",text="; ".join(self.profile.process_names))
+        if not ok:return
+        names=list(dict.fromkeys(n.strip().casefold() for n in t.split(";") if n.strip()))
+        if any(n in [x.casefold() for x in p.process_names] for k,p in self.library.items.items() if k!=self.library.active for n in names):
+            QMessageBox.warning(self,"Привязка","Один процесс уже привязан к другому профилю.");return
+        old=self.profile.process_names;self.profile.process_names=names
+        try:self.profile.validate()
+        except ValueError as exc:self.profile.process_names=old;QMessageBox.warning(self,"Привязка",str(exc));return
+        self.changed();self.save()
+    def save_settings(self,*_):
+        try:
+            self.directory.mkdir(parents=True,exist_ok=True);f=self.directory/"settings.json";tmp=f.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"auto_profiles":self.auto_profiles.isChecked()}),encoding="utf-8");tmp.replace(f)
+        except OSError as exc:self.note.setText(str(exc))
+    def auto_switch(self,now):
+        self.last_process_scan=now
+        if not self.auto_profiles.isChecked():self.last_foreground="";return
+        exe=foreground_exe()
+        if not exe or exe==self.last_foreground:return
+        self.last_foreground=exe
+        target=next((k for k,p in self.library.items.items() if exe in [n.casefold() for n in p.process_names]),None)
+        if target and target!=self.library.active:self.perform_profile_action(target)
+    def setup_tray(self):
+        self.tray=None
+        if self.smoke or not QSystemTrayIcon.isSystemTrayAvailable():return
+        self.tray=QSystemTrayIcon(self.windowIcon(),self);menu=QMenu(self)
+        menu.addAction("Открыть InputForge",self.restore_window);menu.addAction("Активировать / остановить",self.toggle);menu.addSeparator();menu.addAction("Выход",self.close)
+        self.tray.setContextMenu(menu);self.tray.setToolTip("InputForge");self.tray.activated.connect(lambda reason:self.restore_window() if reason==QSystemTrayIcon.ActivationReason.DoubleClick else None);self.tray.show()
+    def restore_window(self):
+        self.showNormal();self.raise_();self.activateWindow()
+    def hide_to_tray(self):
+        if self.tray:self.hide()
+        else:self.showMinimized()
+    def selected_input(self,key):
+        if key=="keyboard" and self.keyboard_source:return Device("keyboard","Клавиатура и мышь","generic","Windows","keyboard",True)
+        if key=="combined":return Device("combined","Все контроллеры","generic","Объединение","combined",True)
+        return self.input.get(key)
+    def read_state(self):
+        key=self.slot.currentData()
+        if key=="keyboard":
+            active_profile=self.engine.profile if self.running and self.engine else self.profile
+            return self.keyboard_source.read(active_profile) if self.keyboard_source else None
+        if key=="combined":
+            return merge_states(self.input.read(d.id) for d in self.input.devices if self.virtual_source_ids is None or d.id in self.virtual_source_ids)
+        return self.input.read(key)
     def refresh_devices(self,*_):
         self.last_scan=time.monotonic()
         try:devices=self.input.scan()
         except (OSError,ValueError) as exc:self.note.setText("Не удалось обнаружить устройства: "+str(exc));return
+        if self.virtual_source_ids is not None:devices=[d for d in devices if d.id in self.virtual_source_ids]
+        if len(devices)>=2 or (devices and self.slot.currentData()=="combined"):
+            devices=devices+[self.selected_input("combined")]
+        if self.keyboard_source:devices=devices+[self.selected_input("keyboard")]
         if devices==self.devices:return
         old=self.slot.currentData();self.devices=devices
         self.slot.blockSignals(True);self.slot.clear()
-        if devices:
-            for d in devices:self.slot.addItem(d.caption,d.id)
-            index=self.slot.findData(old);self.slot.setCurrentIndex(index if index>=0 else 0)
-        else:self.slot.addItem("Нет контроллеров",None)
+        if not any(d.id!="keyboard" for d in devices):self.slot.addItem("Нет контроллеров",None)
+        for d in devices:self.slot.addItem(d.caption,d.id)
+        index=self.slot.findData(old)
+        self.slot.setCurrentIndex(index if old is not None and index>=0 else 0)
         self.slot.blockSignals(False)
-        if self.slot.currentData()!=old or self.selected_device!=self.input.get(self.slot.currentData()):self.slot_changed()
+        if self.slot.currentData()!=old or self.selected_device!=self.selected_input(self.slot.currentData()):self.slot_changed()
     def slot_changed(self,*_):
-        self.stop();self.selected_device=self.input.get(self.slot.currentData());self.family=self.selected_device.family if self.selected_device else "generic"
+        self.stop();self.selected_device=self.selected_input(self.slot.currentData());self.family=self.selected_device.family if self.selected_device else "generic"
         self.state=None
         d=self.selected_device
         self.connection.setText("● Подключён" if d else "○ Не подключён")
         self.connection.setStyleSheet(f"color:{ACCENT if d else MUTED}")
         self.pad_heading.setText("Контроллер · PlayStation" if self.family=="ps" else "Ваш контроллер")
         self.device_info.setText(f"{d.name} · {d.backend} · "+("Стандартная раскладка" if d.mapped else "Настраиваемая раскладка") if d else "Подключите геймпад по USB или Bluetooth.")
-        self.calibrate_btn.setVisible(bool(d and not d.mapped))
+        self.calibrate_btn.setVisible(bool(d and not d.mapped));self.keyboard_config_btn.setVisible(bool(d and d.id=="keyboard"))
         self.raw_live.setText("")
         self.select(self.selected)
         self.diagram.update()
-        if d:self.note.setText("Контроллер обнаружен. Проверьте кнопки в разделе «Диагностика»." if d.mapped else "Контроллер обнаружен. Если кнопки или оси перепутаны, настройте их в «Диагностике».")
+        if d and d.id=="keyboard":self.note.setText("Клавиатура и мышь как вход: выберите виртуальный выход. Настройте клавиши в «Диагностике».")
+        elif d and d.id=="combined":self.note.setText("Все физические геймпады объединены в одну раскладку. Для отдельных настроек выберите устройство.")
+        elif d:self.note.setText("Контроллер обнаружен. Проверьте кнопки в разделе «Диагностика»." if d.mapped else "Контроллер обнаружен. Если кнопки или оси перепутаны, настройте их в «Диагностике».")
     def calibrate(self,*_):
         d=self.selected_device
         if not d or d.mapped:return
@@ -637,40 +822,65 @@ class App(QMainWindow):
             try:self.input.layouts.save(d,dialog.layout_value());self.note.setText("Соответствие кнопок и осей сохранено.")
             except (OSError,ValueError) as exc:QMessageBox.warning(self,"Настройка устройства",str(exc))
         dialog.deleteLater()
+    def make_engine(self,profile,wait_neutral=False,output_device=None):
+        is_keyboard=self.slot.currentData()=="keyboard"
+        if profile.output_mode=="keyboard":
+            if is_keyboard:raise OSError("Для клавиатуры и мыши как входа выберите виртуальный геймпад, чтобы избежать обратной связи.")
+            return Engine(output_device or SendOutput(),copy.deepcopy(profile),wait_neutral=wait_neutral)
+        # Запоминаем физические ID до подключения собственного виртуального выхода.
+        self.virtual_source_ids=set(d.id for d in self.devices)
+        device=None
+        try:
+            device=output_device or VirtualDevice(profile.output_mode)
+            if is_keyboard and profile.mouse_to_stick:self.keyboard_source.start(int(self.winId()))
+            elif self.keyboard_source:self.keyboard_source.stop()
+            return VirtualEngine(device,copy.deepcopy(profile),wait_neutral=wait_neutral)
+        except BaseException:
+            self.virtual_source_ids=None
+            if self.keyboard_source:self.keyboard_source.stop()
+            if device is not None:device.close()
+            raise
     def toggle(self,*_):
         if self.running:self.stop();return
         if not self.save():return
         try:
             if self.engine:self.engine.reset();self.engine=None
-            state=self.input.read(self.slot.currentData())
+            state=self.read_state()
             if state is None:raise OSError("Подключите контроллер и выберите его в списке.")
-            if self.selected_device and not self.selected_device.mapped and self.profile.mouse_enabled and max(abs(v) for v in state.right)>.75:
+            if self.profile.output_mode=="keyboard" and self.selected_device and not self.selected_device.mapped and self.profile.mouse_enabled and max(abs(v) for v in state.right)>.75:
                 raise OSError("Правый стик сильно отклонён. Отпустите его или проверьте соответствие осей в «Диагностике».")
-            self.engine=Engine(SendOutput(),copy.deepcopy(self.profile));self.running=True;self.run_btn.setText("Остановить")
-            self.note.setText("Раскладка активна. F8 или Esc в окне программы останавливают ввод.")
+            self.engine=self.make_engine(self.profile,wait_neutral=True);self.running=True;self.run_btn.setText("Остановить");self.slot.setEnabled(self.profile.output_mode=="keyboard")
+            self.note.setText("Раскладка активна. "+("Ctrl+Alt+F8 — остановка из любого окна." if self.hotkey else "F8 или Esc в окне программы останавливают ввод."))
         except Exception as exc:QMessageBox.information(self,"Не удалось активировать",str(exc))
     def stop(self,*_):
-        self.running=False;self.run_btn.setText("Активировать")
+        self.running=False;self.run_btn.setText("Активировать");self.slot.setEnabled(True);self.virtual_source_ids=None
+        if self.keyboard_source:self.keyboard_source.stop()
         if self.engine:
-            try:self.engine.reset()
-            except OSError as exc:self.note.setText(str(exc));return
+            try:
+                if isinstance(self.engine,VirtualEngine):self.engine.close()
+                else:self.engine.reset()
+            except OSError as exc:
+                if isinstance(self.engine,VirtualEngine):self.engine=None
+                self.note.setText(str(exc));return
             self.engine=None;self.note.setText("Раскладка остановлена.")
     def tick(self):
         try:
             now=time.monotonic()
             if now-self.last_scan>=.75:self.refresh_devices()
             else:self.input.pump()
-            state=self.input.read(self.slot.currentData())
+            state=self.read_state()
             if state is None and self.running:self.stop();self.note.setText("Контроллер отключился. Раскладка остановлена.")
             elif self.running:
                 action=self.engine.tick(state)
                 if action:self.perform_profile_action(action)
+                elif now-self.last_process_scan>=.5:self.auto_switch(now)
             if now-self.last_visual<.035:return
             self.last_visual=now
             if state!=self.state:
                 self.state=state;self.connection.setText("● Подключён" if state else "○ Не подключён")
                 self.connection.setStyleSheet(f"color:{ACCENT if state else MUTED}")
                 self.diagram.update();self.stick.update()
+                self.sensor_info.setText("Гироскоп: "+(" / ".join(f"{v:.2f}" for v in state.gyro) if state and state.gyro else "—")+" · Тачпад: "+(" / ".join(f"{v:.2f}" for v in state.touch) if state and state.touch else "—"))
                 for p in self.monitors:p.update()
                 self.live.setText(("Нажатые кнопки: "+(", ".join(self.pad_name(k) for k in sorted(physical_pressed(state,self.profile.deadzone))) or "—")+f"   ·   Триггеры: {state.triggers[0]:.2f} / {state.triggers[1]:.2f}") if state else "Контроллер не подключён. Подключите устройство и выберите его в списке.")
             if self.pages.currentIndex()==3 and self.selected_device:
@@ -724,7 +934,11 @@ class App(QMainWindow):
         if self.dirty and not self.smoke:
             choice=QMessageBox.question(self,"Сохранить изменения?","Сохранить текущий профиль перед закрытием?",QMessageBox.StandardButton.Save|QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel)
             if choice==QMessageBox.StandardButton.Cancel or (choice==QMessageBox.StandardButton.Save and not self.save()):event.ignore();return
-        self.stop();self.timer.stop();self.event_timer.stop();self.input.close();event.accept()
+        self.stop();self.timer.stop();self.event_timer.stop();self.input.close()
+        QApplication.instance().removeNativeEventFilter(self.native_filter)
+        if self.hotkey:self.hotkey_user32.UnregisterHotKey.argtypes=[__import__("ctypes").c_void_p,__import__("ctypes").c_int];self.hotkey_user32.UnregisterHotKey(int(self.winId()),0x4946)
+        if self.tray:self.tray.hide()
+        event.accept()
 
 def main():
     if "--network-test" in sys.argv:
@@ -764,6 +978,23 @@ def main():
         def exercise():
             try:
                 assert win.input.sdl is not None,win.input.error
+                if sys.platform=="win32":
+                    lib=load_client();assert lib is not None
+                    client=lib.vigem_alloc();assert client;lib.vigem_free(client)
+                    assert win.slot.findData("keyboard")>=0
+                    win.keyboard_source.start(int(win.winId()));win.keyboard_source.stop()
+                assert len(win.category_buttons)==8
+                win.select("A");original=win.binding("A").target
+                win.output_mode.setCurrentIndex(win.output_mode.findData("xbox"))
+                win.set_target("V:B");assert win.binding("A").target=="V:B"
+                win.restore_virtual();assert win.binding("A").target=="V:A"
+                target_dialog=ChordDialog(win,["A"],target_mode=True);target_dialog.show();app.processEvents();assert target_dialog.ok.isEnabled()
+                target_dialog.close();shiboken6.delete(target_dialog)
+                win.output_mode.setCurrentIndex(win.output_mode.findData("keyboard"));assert win.binding("A").target==original
+                seq=SequenceDialog(win,[{"target":"R","hold_ms":100,"pause_ms":200}],lambda _:None);seq.show();app.processEvents();assert seq.ok.isEnabled()
+                seq.close();shiboken6.delete(seq)
+                assert len(win.category_buttons)==8
+                win.select("Right Up");assert win.group_pages.currentIndex()==5
                 win.select("RT");win.set_target("Mouse1");assert win.binding("RT").target=="Mouse1"
                 for page in range(1,5):win.show_page(page);app.processEvents()
                 win.show_page(0);win.select("A");app.processEvents()
@@ -803,6 +1034,7 @@ def main():
                     if "--screenshot" in sys.argv:
                         assert win.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-playstation-small.png")))
                         old_size=win.size();win.resize(1360,840);app.processEvents()
+                        assert win.diagram.height()>=250,win.diagram.height()
                         assert win.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-playstation.png")))
                         win.resize(old_size);app.processEvents()
                     dialog=Calibration(win,ps,Combo);dialog.show();app.processEvents();assert dialog.layout_value().buttons["A"]==1

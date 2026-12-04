@@ -106,3 +106,39 @@ class CoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/"p.json";old.save(path);self.assertEqual(Profile.load(path),old)
         with self.assertRaises(ValueError):Profile(bindings={"B+A":Binding("E")}).validate()
+
+    def test_sequence_steps_and_reset(self):
+        seq=[{"target":"Ctrl+R","hold_ms":100,"pause_ms":50},{"target":"E","hold_ms":100,"pause_ms":0}]
+        e,o=self.engine({"A":Binding(sequence=seq)})
+        for t,keys in ((0,{"A"}),(.11,set()),(.17,set()),(.28,set()),(.3,set())):e.tick(State(frozenset(keys)),t)
+        self.assertEqual(o.events,[("Ctrl",True),("R",True),("R",False),("Ctrl",False),("E",True),("E",False)])
+        e.tick(State(frozenset({"A"})),.4);e.tick(None,.45)
+        self.assertEqual(o.events[-4:],[("Ctrl",True),("R",True),("R",False),("Ctrl",False)])
+    def test_sequence_overlaps_held_key(self):
+        e,o=self.engine({"A":Binding(sequence=[{"target":"R","hold_ms":100,"pause_ms":0}]),"B":Binding("R")})
+        for t,keys in ((0,{"B"}),(.01,{"A","B"}),(.12,{"B"}),(.2,set())):e.tick(State(frozenset(keys)),t)
+        self.assertEqual(o.events,[("R",True),("R",False)])
+
+class MergeTests(unittest.TestCase):
+    def test_combined_devices(self):
+        from inputforge.core import merge_states
+        a=State(frozenset(("A",)),(.8,0),(0,.2),(.3,0))
+        b=State(frozenset(("B",)),(.2,0),(0,-.8),(0,.9))
+        self.assertEqual(merge_states([a,b,None]),State(frozenset(("A","B")),(.8,0),(0,-.8),(.3,.9)))
+        self.assertEqual(merge_states([None,b]),b)
+        self.assertIsNone(merge_states([None]))
+
+class SensorTests(unittest.TestCase):
+    def test_gyro_touch_opt_in_and_contact_reset(self):
+        out=Output();e=Engine(out,Profile(mouse_enabled=False,gyro_mouse=True,touch_mouse=True,gyro_gain=100,touch_gain=1000))
+        e.tick(State(gyro=(0,1,0),touch=(.2,.2)),0)
+        e.tick(State(gyro=(0,1,0),touch=(.3,.2)),.02)
+        self.assertEqual(out.events,[(97,0)]) # 100 touch pixels minus 2 gyro, float truncation
+        e.tick(State(),.03);e.tick(State(touch=(.9,.9)),.04)
+        self.assertEqual(len(out.events),1)
+        e.reset();e.tick(State(touch=(.1,.1)),.05);self.assertEqual(len(out.events),1)
+    def test_sensors_disabled_by_default(self):
+        out=Output();e=Engine(out,Profile())
+        e.tick(State(gyro=(0,5,0),touch=(.1,.1)),0)
+        e.tick(State(gyro=(0,5,0),touch=(.3,.3)),.03)
+        self.assertEqual(out.events,[])
