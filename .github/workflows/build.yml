@@ -25,7 +25,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: InputForge-preview
-          path: InputForge-preview.png
+          path: |
+            InputForge-preview.png
+            InputForge-keypicker.png
+            InputForge-menu.png
           if-no-files-found: error
       - name: Сборка переносимой версии
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name InputForge --icon assets/inputforge.ico --add-data "assets/inputforge.ico;assets" --add-data "assets/controller.webp;assets" --add-data "licenses;licenses" launch.py
@@ -57,6 +60,10 @@ jobs:
             Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Where-Object {$_.Message -match 'InputForge'} | Select-Object -First 5 | Format-List
             throw "Packaged app smoke test failed: $($p.ExitCode)"
           }
+          $networkLog = Join-Path $env:RUNNER_TEMP 'inputforge-network.log'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--network-test',("`"$networkLog`"")) -Wait -PassThru
+          if (Test-Path $networkLog) { Get-Content $networkLog -Encoding UTF8 }
+          if ($p.ExitCode -ne 0) { throw "Проверка HTTPS из собранного приложения не пройдена: $($p.ExitCode)" }
           $uninstall = Get-ChildItem "$target\unins*.exe" | Select-Object -First 1
           $p = Start-Process -FilePath $uninstall.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
@@ -101,7 +108,7 @@ jobs:
           gh release create "$TAG" InputForge.exe InputForge-Setup-*-x64.exe SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "InputForge $TAG — предварительная версия" \
-            --notes "Бесплатная предварительная версия для Windows 10/11 x64. Интерфейс Qt 6 с масштабируемой графикой, библиотека профилей, долгое и двойное нажатие, объёмная схема контроллера, встроенный механизм обновления, установщик с выбором папки. Поддержка XInput → клавиатура и мышь. Виртуальный контроллер пока не реализован. Пройдены автоматические тесты и проверка установки на Windows. Совместимость с реальным оборудованием требует тестирования. Файлы пока не имеют цифровой подписи; скачивайте только из данного репозитория. SHA256SUMS.txt содержит контрольные суммы."
+            --notes "Бесплатная предварительная версия для Windows 10/11 x64. Визуальный редактор сочетаний, 171 назначение клавиатуры и мыши, русские диалоги, исправление выпадающих списков и защищённых HTTPS-обновлений, встроенный механизм обновления, установщик с выбором папки. Поддержка XInput → клавиатура и мышь. Виртуальный контроллер пока не реализован. Пройдены автоматические тесты и проверка установки на Windows. Совместимость с реальным оборудованием требует тестирования. Файлы пока не имеют цифровой подписи; скачивайте только из данного репозитория. SHA256SUMS.txt содержит контрольные суммы."
   verify-update:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: release

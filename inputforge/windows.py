@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import sys
 from .core import State, KEYS
+from .keydefs import KEY_DEFS, MOUSE
 
 class Gamepad(c.Structure):
     _fields_ = [("buttons", c.c_uint16),("lt",c.c_uint8),("rt",c.c_uint8),
@@ -55,8 +56,15 @@ class SendOutput:
         if name in ("Mouse1","Mouse2","Mouse3"):
             flag = {"Mouse1":2,"Mouse2":8,"Mouse3":32}[name] * (1 if down else 2)
             self._send(Input(type=0,mouse=Mouse(0,0,0,flag,0,0)))
+        elif name in ("Mouse4","Mouse5"):
+            self._send(Input(type=0,mouse=Mouse(0,0,1 if name=="Mouse4" else 2,0x80 if down else 0x100,0,0)))
+        elif name.startswith("Wheel"):
+            # Колесо — событие, а не удерживаемая кнопка; отправляем на фронте.
+            if down:
+                delta=120 if name in ("WheelUp","WheelRight") else -120
+                self._send(Input(type=0,mouse=Mouse(0,0,delta & 0xffffffff,0x1000 if name in ("WheelLeft","WheelRight") else 0x800,0,0)))
         else:
-            extended = name in ("Up","Down","Left","Right","Insert","Delete","Home","End","PageUp","PageDown")
+            extended=KEY_DEFS[name].extended
             self._send(Input(type=1,keyboard=Keyboard(KEYS[name],0,(0 if down else 2)|(1 if extended else 0),0,0)))
     def move(self,dx,dy):
         self._send(Input(type=0,mouse=Mouse(dx,dy,0,1,0,0)))

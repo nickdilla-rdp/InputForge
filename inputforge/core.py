@@ -8,12 +8,7 @@ import time
 BUTTONS = ("A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "Back", "Start",
            "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left Up", "Left Down",
            "Left Left", "Left Right")
-KEYS = {**{chr(i): i for i in range(65, 91)}, **{str(i): 48+i for i in range(10)},
-        **{f"F{i}": 111+i for i in range(1, 13)},
-        "Space": 32, "Enter": 13, "Esc": 27, "Tab": 9, "Backspace": 8,
-        "Shift": 160, "Ctrl": 162, "Alt": 164, "Up": 38, "Down": 40, "Left": 37, "Right": 39,
-        "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34, "Insert": 45, "Delete": 46}
-TARGETS = tuple(KEYS) + ("Mouse1", "Mouse2", "Mouse3")
+from .keydefs import KEYS, TARGETS, MODIFIERS
 MODES = ("hold", "toggle", "turbo", "long", "double")
 def split_targets(value):
     return tuple(dict.fromkeys(x.strip() for x in value.split("+") if x.strip()))
@@ -105,7 +100,7 @@ class Engine:
         self.remainder = [0.,0.]
     def reset(self):
         errors = []
-        for key in sorted(self.active, key=lambda k: k in ("Ctrl","Alt","Shift")):
+        for key in sorted(self.active, key=lambda k: k in MODIFIERS):
             try:
                 self.output.key(key, False)
             except OSError as exc:
@@ -164,7 +159,7 @@ class Engine:
             else:
                 on = down
             if on: desired.update(split_targets(binding.target))
-        modifiers = {"Ctrl","Alt","Shift"}
+        modifiers = MODIFIERS
         for key in sorted(self.active-desired,key=lambda k:(k in modifiers,k)):
             self.output.key(key,False)
             self.active.discard(key)

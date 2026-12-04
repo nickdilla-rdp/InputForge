@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
+from urllib.error import URLError, HTTPError
 
 REPO = "nickdilla-rdp/InputForge"
 RELEASES = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
@@ -40,16 +42,54 @@ class OfficialRedirect(HTTPRedirectHandler):
         validate_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
+def tls_contexts():
+    """Windows CryptoAPI (включая корпоративные корни), затем независимые корни Mozilla.
+    Оба пути требуют подлинного сертификата и совпадения имени сервера.
+    """
+    if sys.platform=="win32":
+        import truststore
+        yield truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        import certifi
+        yield ssl.create_default_context(cafile=certifi.where())
+    else:
+        yield ssl.create_default_context()
+
 def open_url(url):
     validate_url(url)
     req = Request(url, headers={"User-Agent":"InputForge-Updater", "Accept":"application/vnd.github+json" if url.startswith("https://api.github.com/") else "application/octet-stream"})
-    response = build_opener(OfficialRedirect()).open(req, timeout=25)
-    try:
-        validate_url(response.geturl())
-    except ValueError:
-        response.close()
-        raise
-    return response
+    error=None
+    for context in tls_contexts():
+        try:
+            response=build_opener(OfficialRedirect(),HTTPSHandler(context=context)).open(req,timeout=25)
+        except URLError as exc:
+            if isinstance(exc.reason,ssl.SSLCertVerificationError):
+                error=exc
+                continue
+            raise
+        try:validate_url(response.geturl())
+        except ValueError:
+            response.close()
+            raise
+        return response
+    raise error or OSError("Не удалось установить защищённое соединение.")
+
+def explain_error(exc):
+    if isinstance(exc,URLError) and isinstance(exc.reason,ssl.SSLCertVerificationError):
+        return ("Не удалось подтвердить сертификат GitHub. Соединение остановлено для вашей безопасности. "
+                "Проверьте дату и время Windows, обновления системы и настройки прокси. "
+                "Можно открыть официальный сайт релизов в браузере.")
+    if isinstance(exc,HTTPError) and exc.code in (403,429):
+        return "GitHub временно ограничил запросы. Попробуйте позже или откройте страницу релизов."
+    return str(exc)
+
+def network_test():
+    # Реальные запросы через тот же TLS-стек, что использует интерфейс.
+    # Известный ранее опубликованный файл также проверяет перенаправление на CDN.
+    checksum_for(fetch_small(asset_url("v0.4.0","SHA256SUMS.txt"),64*1024),"InputForge.exe")
+    try:check("0.0.0",True)
+    except HTTPError as exc:
+        if exc.code not in (403,429):raise
+    return "HTTPS-проверка GitHub и CDN пройдена"
 
 def fetch_small(url, limit):
     with open_url(url) as r:

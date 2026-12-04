@@ -54,3 +54,28 @@ class DownloadTests(unittest.TestCase):
         update=Update("v1.0.0","InputForge.exe",asset_url("v1.0.0","InputForge.exe"),asset_url("v1.0.0","SHA256SUMS.txt"),len(good),expected)
         with patch("inputforge.updater.fetch_small",return_value=f"{expected}  InputForge.exe\n".encode()),patch("inputforge.updater.open_url",return_value=io.BytesIO(b"corrupt")):
             with self.assertRaises(ValueError):download(update)
+
+class TLSTests(unittest.TestCase):
+    def test_certificate_retries_only_verified_contexts(self):
+        import ssl
+        from unittest.mock import Mock, patch
+        from urllib.error import URLError
+        from inputforge.updater import open_url
+        a=ssl.create_default_context();b=ssl.create_default_context()
+        invalid=URLError(ssl.SSLCertVerificationError("invalid"))
+        first=Mock();first.open.side_effect=invalid
+        second=Mock();second.open.return_value.geturl.return_value="https://github.com/file"
+        with patch("inputforge.updater.tls_contexts",return_value=iter((a,b))),patch("inputforge.updater.build_opener",side_effect=(first,second)) as opener:
+            self.assertIs(open_url("https://github.com/file"),second.open.return_value)
+            for call in opener.call_args_list:
+                context=call.args[1]._context
+                self.assertEqual(context.verify_mode,ssl.CERT_REQUIRED)
+                self.assertTrue(context.check_hostname)
+    def test_no_insecure_fallback(self):
+        import ssl
+        from unittest.mock import Mock, patch
+        from urllib.error import URLError
+        from inputforge.updater import open_url
+        o=Mock();o.open.side_effect=URLError(ssl.SSLCertVerificationError("invalid"))
+        with patch("inputforge.updater.tls_contexts",return_value=iter((ssl.create_default_context(),))),patch("inputforge.updater.build_opener",return_value=o):
+            with self.assertRaises(URLError):open_url("https://github.com/file")

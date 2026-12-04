@@ -8,13 +8,14 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, qInstallMessageHandler
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QRadialGradient, QShortcut, QKeySequence
+from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QPoint, QSize, QTranslator, QLibraryInfo, qInstallMessageHandler
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QRadialGradient, QShortcut, QKeySequence, QPalette
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
     QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget, QComboBox, QLineEdit, QSlider, QSpinBox,
-    QCheckBox, QScrollArea, QFileDialog, QMessageBox, QInputDialog, QDialog, QListWidget, QCompleter)
+    QCheckBox, QScrollArea, QFileDialog, QMessageBox as QtMessageBox, QInputDialog, QDialog, QListWidget, QMenu)
 from . import __version__, updater
-from .core import Profile, Binding, BUTTONS, TARGETS, Engine, State, curve
+from .core import Profile, Binding, BUTTONS, TARGETS, Engine, State, curve, split_targets
+from .keypicker import KeyPicker, icon, summary, compact_name
 from .profiles import Library
 from .windows import XInput, SendOutput
 
@@ -30,7 +31,7 @@ MODES={"hold":("Удержание","Действует, пока нажата �
        "long":("Долгое нажатие","Включается после заданной задержки."),
        "double":("Двойное нажатие","Действует при втором быстром нажатии.")}
 CSS="""
-QWidget {color:#f1f7f5; font-family:'Segoe UI'; font-size:13px; background:transparent;}
+QWidget {color:#f1f7f5; font-family:'Segoe UI'; font-size:13px;}
 QMainWindow, QDialog, QMessageBox, QInputDialog {background:#101415;}
 QFrame#sidebar {background:#161b1d; border-right:1px solid #293336;}
 QFrame#card {background:#191f21; border:1px solid #2c3639; border-radius:16px;}
@@ -54,7 +55,17 @@ QPushButton#chip:checked {border-color:#79e6ce;color:#79e6ce;background:#26413d;
 QLineEdit,QComboBox,QSpinBox {background:#252e30;border:1px solid #3c494b;border-radius:8px;padding:8px;min-height:20px;selection-background-color:#41665f;}
 QLineEdit:focus,QComboBox:focus,QSpinBox:focus {border-color:#79e6ce;}
 QComboBox::drop-down {border:0;width:24px;}
-QComboBox QAbstractItemView,QListWidget {background:#20282a;border:1px solid #344043;border-radius:8px;selection-background-color:#34554f;color:#f1f7f5;padding:5px;outline:0;}
+QListWidget {background:#20282a;border:1px solid #344043;border-radius:8px;selection-background-color:#34554f;color:#f1f7f5;padding:5px;outline:0;}
+QMenu {background:#20282a;border:1px solid #526562;padding:3px;color:#f1f7f5;}
+QMenu::item {padding:8px 22px 8px 12px;background:#20282a;}
+QMenu::item:selected {background:#34554f;}
+QMenu::indicator {width:12px;}
+QToolButton#keycap {background:#252e30;border:1px solid #344043;border-radius:6px;padding:3px;color:#f1f7f5;font-size:11px;}
+QToolButton#keycap:hover {background:#344344;border-color:#5c837e;}
+QToolButton#keycap:checked {background:#26413d;border:1px solid #79e6ce;color:#79e6ce;}
+QScrollArea,QScrollArea > QWidget > QWidget {background:#101415;}
+QLabel {background:transparent;}
+
 QListWidget::item {padding:12px;border-radius:7px;}
 QSlider::groove:horizontal {height:5px;background:#354144;border-radius:2px;}
 QSlider::handle:horizontal {background:#79e6ce;border:2px solid #191f21;width:17px;margin:-7px 0;border-radius:9px;}
@@ -68,7 +79,7 @@ QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
 QToolTip {background:#2b3838;color:#f1f7f5;border:1px solid #536663;padding:6px;}
 """
 def name(key):return NAMES.get(key,key)
-def output(value):return " + ".join(OUT.get(x,x) for x in value.split("+")) if value else "Не назначено"
+def output(value):return summary(split_targets(value))
 def label(text="", role="", wrap=False):
     w=QLabel(text);w.setObjectName(role);w.setWordWrap(wrap);return w
 def button(text, action, role="", checkable=False):
@@ -83,8 +94,49 @@ def row(spacing=10):
 def scroll(widget):
     area=QScrollArea();area.setWidgetResizable(True);area.setWidget(widget);return area
 
+class QMessageBox:
+    StandardButton=QtMessageBox.StandardButton
+    @staticmethod
+    def show(parent,title,message,kind,buttons):
+        box=QtMessageBox(kind,title,message,buttons,parent)
+        translations={"Ok":"ОК","Yes":"Да","No":"Нет","Save":"Сохранить","Discard":"Не сохранять","Cancel":"Отмена","Close":"Закрыть"}
+        for k,text in translations.items():
+            b=box.button(getattr(QtMessageBox.StandardButton,k))
+            if b:b.setText(text)
+        if buttons&QtMessageBox.StandardButton.Cancel:box.setDefaultButton(QtMessageBox.StandardButton.Cancel)
+        result=QtMessageBox.StandardButton(box.exec());box.deleteLater();return result
+    @staticmethod
+    def question(parent,title,message,buttons=None):
+        return QMessageBox.show(parent,title,message,QtMessageBox.Icon.Question,buttons or (QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No))
+    @staticmethod
+    def warning(parent,title,message):return QMessageBox.show(parent,title,message,QtMessageBox.Icon.Warning,QMessageBox.StandardButton.Ok)
+    @staticmethod
+    def information(parent,title,message):return QMessageBox.show(parent,title,message,QtMessageBox.Icon.Information,QMessageBox.StandardButton.Ok)
+    @staticmethod
+    def critical(parent,title,message):return QMessageBox.show(parent,title,message,QtMessageBox.Icon.Critical,QMessageBox.StandardButton.Ok)
+
+def theme(app):
+    palette=QPalette()
+    for role,color in (("Window",BG),("WindowText",FG),("Base","#20282a"),("AlternateBase",PANEL),
+                       ("Text",FG),("Button","#252e30"),("ButtonText",FG),("Highlight","#34554f"),
+                       ("HighlightedText",FG),("ToolTipBase","#2b3838"),("ToolTipText",FG)):
+        palette.setColor(getattr(QPalette.ColorRole,role),QColor(color))
+    app.setStyle("Fusion");app.setPalette(palette);app.setStyleSheet(CSS)
+    translator=QTranslator(app)
+    if translator.load("qtbase_ru",QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):app.installTranslator(translator)
+
 class Combo(QComboBox):
     """Видимый индикатор выпадающего списка на всех DPI."""
+    def showPopup(self):
+        # Не используем прозрачный контейнер QComboBox: на Windows он оставлял чёрное поле.
+        menu=QMenu(self);menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground,False);menu.setMinimumWidth(self.width())
+        actions={}
+        for i in range(self.count()):
+            item=menu.addAction(self.itemText(i));item.setCheckable(True);item.setChecked(i==self.currentIndex());actions[item]=i
+        if self.currentIndex()>=0:menu.setActiveAction(next(a for a,i in actions.items() if i==self.currentIndex()))
+        chosen=menu.exec(self.mapToGlobal(QPoint(0,self.height()+2)))
+        if chosen in actions:self.setCurrentIndex(actions[chosen])
+        menu.deleteLater()
     def paintEvent(self,event):
         super().paintEvent(event)
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -197,16 +249,16 @@ class App(QMainWindow):
         compact={"D-pad Up":"Крест ↑","D-pad Down":"Крест ↓","D-pad Left":"Крест ←","D-pad Right":"Крест →","Left Up":"Стик ↑","Left Down":"Стик ↓","Left Left":"Стик ←","Left Right":"Стик →","Start":"Меню","Back":"Назад"}
         self.compact=compact
         for i,k in enumerate(order):
-            b=button(k,lambda checked=False,k=k:self.select(k),"chip",True);grid.addWidget(b,i//4,i%4);self.chips[k]=b
+            b=button(k,lambda checked=False,k=k:self.select(k),"chip",True);b.setIcon(icon(k,"pad"));b.setIconSize(QSize(24,18));grid.addWidget(b,i//4,i%4);self.chips[k]=b
         c.addLayout(grid)
         w,e=card(16);w.setMinimumWidth(245);w.setMaximumWidth(330);l.addWidget(w,2)
-        e.addWidget(label("Назначение","eyebrow"));self.selected_title=label("A","title",True);e.addWidget(self.selected_title)
+        e.addWidget(label("Назначение","eyebrow"));source=row(6);self.selected_icon=QLabel();source.addWidget(self.selected_icon);self.selected_title=label("A","title",True);source.addWidget(self.selected_title,1);e.addLayout(source)
         e.addWidget(label("Что должна делать кнопка?","heading",True))
-        self.target=Combo();self.target.setEditable(True);self.target.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.target.setMinimumWidth(0);self.target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.target.setMinimumContentsLength(12);self.target.addItems([""]+list(TARGETS));self.target.setCurrentText("");self.target.lineEdit().setPlaceholderText("Клавиша или сочетание")
-        self.target.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive);self.target.currentTextChanged.connect(self.edit);e.addWidget(self.target)
-        e.addWidget(label("Например: Space, Mouse1, Ctrl+R. ЛКМ — Mouse1, ПКМ — Mouse2.","muted",True))
-        e.addWidget(button("Записать клавиши…",self.capture))
+        self.target_value=""
+        self.target_icons=QHBoxLayout();self.target_icons.setSpacing(4);e.addLayout(self.target_icons)
+        self.target_caption=label("Не назначено","accent",True);e.addWidget(self.target_caption)
+        e.addWidget(button("Выбрать клавиши и мышь…",self.pick,"primary"))
+        e.addWidget(label("Выберите одну клавишу или добавьте несколько в сочетание.","muted",True))
         e.addSpacing(4);e.addWidget(label("Когда срабатывает","eyebrow"))
         self.mode=Combo()
         for k,(t,_) in MODES.items():self.mode.addItem(t,k)
@@ -214,44 +266,43 @@ class App(QMainWindow):
         self.mode_desc=label("","muted",True);e.addWidget(self.mode_desc)
         self.delay=QSpinBox();self.delay.setRange(100,1500);self.delay.setSuffix(" мс");self.delay.setSingleStep(50);self.delay.valueChanged.connect(self.edit);e.addWidget(self.delay)
         self.valid=label("","accent",True);e.addWidget(self.valid);e.addStretch()
-        e.addWidget(button("Очистить назначение",lambda:self.target.setCurrentText("")))
-    def capture(self):
-        from PySide6.QtCore import Qt
-        dialog=QDialog(self);dialog.setWindowTitle("Запись сочетания");d=layout(dialog,24)
-        d.addWidget(label("Нажмите нужную клавишу","heading"));d.addWidget(label("Можно удерживать Ctrl, Shift или Alt. Esc — отмена.","muted",True))
-        result=[]
-        keymap={Qt.Key.Key_Space:"Space",Qt.Key.Key_Return:"Enter",Qt.Key.Key_Enter:"Enter",Qt.Key.Key_Tab:"Tab",Qt.Key.Key_Backspace:"Backspace",
-                Qt.Key.Key_Up:"Up",Qt.Key.Key_Down:"Down",Qt.Key.Key_Left:"Left",Qt.Key.Key_Right:"Right",Qt.Key.Key_Home:"Home",Qt.Key.Key_End:"End",
-                Qt.Key.Key_Insert:"Insert",Qt.Key.Key_Delete:"Delete",Qt.Key.Key_PageUp:"PageUp",Qt.Key.Key_PageDown:"PageDown"}
-        def press(event):
-            key=event.key()
-            if key==Qt.Key.Key_Escape:dialog.reject();return
-            if key in (Qt.Key.Key_Control,Qt.Key.Key_Shift,Qt.Key.Key_Alt):return
-            t=keymap.get(key)
-            if t is None and 65<=key<=90:t=chr(key)
-            if t is None and 48<=key<=57:t=chr(key)
-            if t is None and Qt.Key.Key_F1<=key<=Qt.Key.Key_F12:t="F"+str(key-Qt.Key.Key_F1+1)
-            if t is None:return
-            mods=[k for flag,k in ((Qt.KeyboardModifier.ControlModifier,"Ctrl"),(Qt.KeyboardModifier.ShiftModifier,"Shift"),(Qt.KeyboardModifier.AltModifier,"Alt")) if event.modifiers()&flag]
-            result.append("+".join(mods+[t]));dialog.accept()
-        dialog.keyPressEvent=press
-        if dialog.exec() and result:self.target.setCurrentText(result[0])
+        e.addWidget(button("Очистить назначение",lambda:self.set_target("")))
+    def pick(self):
+        dialog=KeyPicker(self,split_targets(self.target_value))
+        if dialog.exec():self.set_target("+".join(dialog.keys))
+        dialog.deleteLater()
+    def set_target(self,value):
+        Binding(value).validate()
+        self.target_value=value;self.render_target();self.edit()
+    def render_target(self):
+        keys=split_targets(self.target_value)
+        self.target_caption.setText(output(self.target_value))
+        while self.target_icons.count():
+            item=self.target_icons.takeAt(0)
+            if item.widget():item.widget().deleteLater()
+        for k in keys[:5]:
+            w=QLabel();w.setPixmap(icon(k).pixmap(QSize(40,30)));w.setToolTip(compact_name(k));self.target_icons.addWidget(w)
+        if len(keys)>5:self.target_icons.addWidget(label(f"+{len(keys)-5}","muted"))
+        if not keys:self.target_icons.addWidget(label("—","muted"))
+        self.target_icons.addStretch()
     def select(self,k):
         if k not in BUTTONS:return
-        self.selected=k;self.syncing=True;b=self.binding(k);self.selected_title.setText(name(k));self.target.setCurrentText(b.target)
+        self.selected=k;self.syncing=True;b=self.binding(k);self.selected_title.setText(name(k));self.selected_icon.setPixmap(icon(k,"pad").pixmap(QSize(44,34)));self.target_value=b.target;self.render_target()
         self.mode.setCurrentIndex(self.mode.findData(b.mode));self.delay.setValue(b.delay_ms);self.syncing=False
         self.sync_editor();self.refresh_chips()
     def sync_editor(self):
         mode=self.mode.currentData() or "hold";self.mode_desc.setText(MODES[mode][1]);self.delay.setVisible(mode in ("double","long"))
     def edit(self,*_):
         if self.syncing:return
-        self.sync_editor();v=self.target.currentText().strip();b=Binding(v,self.mode.currentData(),self.delay.value())
+        self.sync_editor();v=self.target_value;b=Binding(v,self.mode.currentData(),self.delay.value())
         try:b.validate()
         except ValueError:self.valid.setText("Неизвестная клавиша. Выберите из списка.");self.valid.setStyleSheet("color:#ffb5a8");return
         self.valid.setStyleSheet("");self.valid.setText("Назначено: "+output(v) if v else "Кнопка не назначена")
+        previous=self.binding(self.selected)
         if v:self.profile.bindings[self.selected]=b
         else:self.profile.bindings.pop(self.selected,None)
-        self.refresh_chips();self.changed()
+        self.refresh_chips()
+        if b!=previous:self.changed()
     def refresh_chips(self):
         for k,b in self.chips.items():
             t=output(self.binding(k).target);short=t if len(t)<9 else t[:7]+"…";b.setText(f"{self.compact.get(k,k)}  ·  {short if self.binding(k).target else '—'}");b.setChecked(k==self.selected)
@@ -312,7 +363,7 @@ class App(QMainWindow):
     def save(self,*_):
         try:
             # Незаконченный текст не должен незаметно теряться.
-            Binding(self.target.currentText().strip(),self.mode.currentData(),self.delay.value()).validate()
+            Binding(self.target_value,self.mode.currentData(),self.delay.value()).validate()
             self.profile.validate();self.library.items[self.library.active]=copy.deepcopy(self.profile);self.library.flush();self.dirty=False;self.note.setText("Профиль сохранён.");return True
         except Exception as exc:QMessageBox.warning(self,"Не удалось сохранить",str(exc));return False
     def new_profile(self,*_):
@@ -358,7 +409,7 @@ class App(QMainWindow):
         c.addWidget(label("Обновления InputForge","heading"));c.addWidget(label(f"Установленная версия: {__version__}. Обновления загружаются из официального GitHub, профили сохраняются.","muted",True))
         self.update_btn=button("Проверить обновления",self.check_update,"primary");c.addWidget(self.update_btn)
         c.addSpacing(16);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Пока поддерживаются XInput-контроллеры и вывод клавиатуры и мыши.","muted",True))
-        c.addWidget(button("Открыть страницу проекта",lambda:webbrowser.open(f"https://github.com/{updater.REPO}")));c.addWidget(button("Лицензии и исходный код Qt",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/blob/main/licenses/NOTICE.md")));c.addStretch()
+        c.addWidget(button("Открыть релизы в браузере",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/releases")));c.addWidget(button("Открыть страницу проекта",lambda:webbrowser.open(f"https://github.com/{updater.REPO}")));c.addWidget(button("Лицензии и исходный код Qt",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/blob/main/licenses/NOTICE.md")));c.addStretch()
     def slot_changed(self,*_):self.stop()
     def toggle(self,*_):
         if self.running:self.stop();return
@@ -396,7 +447,7 @@ class App(QMainWindow):
         installed=updater.installed_at(sys.executable)
         def work():
             try:self.events.put(("checked",updater.check(__version__,installed),installed))
-            except Exception as exc:self.events.put(("error",str(exc)))
+            except Exception as exc:self.events.put(("error",updater.explain_error(exc)))
         threading.Thread(target=work,daemon=True).start()
     def poll_events(self):
         try:
@@ -417,16 +468,16 @@ class App(QMainWindow):
                         self.stop()
                         if self.engine:raise OSError("Не удалось остановить ввод.")
                         updater.start_apply(path,sha,update,installed);self.close()
-                    except Exception as exc:self.events.put(("error",str(exc)))
+                    except Exception as exc:self.events.put(("error",updater.explain_error(exc)))
                 elif item[0]=="error":
-                    self.update_busy=False;self.update_btn.setEnabled(True);self.update_btn.setText("Проверить обновления");QMessageBox.warning(self,"Обновление не выполнено",item[1])
+                    self.update_busy=False;self.update_btn.setEnabled(True);self.update_btn.setText("Проверить обновления");QMessageBox.warning(self,"Обновление не выполнено",item[1]);self.note.setText("Можно открыть официальный релиз в браузере.")
         except queue.Empty:pass
     def begin_download(self,update,installed):
         self.update_busy=True;self.update_btn.setEnabled(False);self.update_btn.setText("Загрузка…")
         def work():
             try:
                 path,sha=updater.download(update,lambda p:self.events.put(("progress",p)));self.events.put(("downloaded",path,sha,update,installed))
-            except Exception as exc:self.events.put(("error",str(exc)))
+            except Exception as exc:self.events.put(("error",updater.explain_error(exc)))
         threading.Thread(target=work,daemon=True).start()
     def closeEvent(self,event):
         if self.dirty and not self.smoke:
@@ -435,6 +486,12 @@ class App(QMainWindow):
         self.stop();self.timer.stop();self.event_timer.stop();event.accept()
 
 def main():
+    if "--network-test" in sys.argv:
+        path=Path(sys.argv[sys.argv.index("--network-test")+1])
+        try:path.write_text(updater.network_test(),encoding="utf-8")
+        except Exception as exc:
+            path.write_text(repr(exc),encoding="utf-8");raise SystemExit(1)
+        return
     # При проверке упакованного EXE сохраняем сообщения Qt даже без консоли.
     diagnostics=os.environ.get("INPUTFORGE_SMOKE_LOG") if "--smoke-test" in sys.argv else None
     if diagnostics:
@@ -453,9 +510,9 @@ def main():
     if "--apply-update" in sys.argv:
         try:updater.apply_worker(sys.argv[sys.argv.index("--apply-update")+1])
         except Exception as exc:
-            a=QApplication(sys.argv);QMessageBox.critical(None,"Ошибка обновления",str(exc));raise SystemExit(1)
+            a=QApplication(sys.argv);theme(a);QMessageBox.critical(None,"Ошибка обновления",str(exc));raise SystemExit(1)
         return
-    app=QApplication(sys.argv);app.setStyle("Fusion");app.setStyleSheet(CSS)
+    app=QApplication(sys.argv);theme(app)
     if diagnostics:logfile.write("QApplication создано\n")
     import gc
     import shiboken6
@@ -465,12 +522,33 @@ def main():
     if smoke:
         def exercise():
             try:
-                win.select("RT");win.target.setCurrentText("Mouse1");assert win.binding("RT").target=="Mouse1"
+                win.select("RT");win.set_target("Mouse1");assert win.binding("RT").target=="Mouse1"
                 for page in range(1,5):win.show_page(page);app.processEvents()
                 win.show_page(0);win.select("A");app.processEvents()
+                picker=KeyPicker(win,("Ctrl","R"));picker.show();app.processEvents()
+                for key in ("Win","VolumeUp","Mouse4","F24"):picker.toggle(key)
+                assert "Win" in picker.keys and "Mouse4" in picker.keys
+                picker.search.setText("громкость");app.processEvents();assert "VolumeUp" in picker.buttons
+                picker.search.clear();picker.change("Медиа и система");app.processEvents()
+                if "--screenshot" in sys.argv:
+                    picker.keys=["Win","R"];picker.change("Клавиатура");picker.refresh();app.processEvents()
+                    assert picker.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-keypicker.png")))
+                picker.close();shiboken6.delete(picker);app.processEvents()
+                win.set_target("Win+R");assert win.binding("A").target=="Win+R";win.set_target("Space")
                 if "--screenshot" in sys.argv:
                     assert win.grab().save(sys.argv[sys.argv.index("--screenshot")+1])
                 assert not win.diagram.pix.isNull(),"Изображение контроллера не загрузилось"
+                def close_popup():
+                    popup=QApplication.activePopupWidget() or next((w for w in QApplication.topLevelWidgets() if isinstance(w,QMenu) and w.isVisible()),None)
+                    if popup:
+                        if "--screenshot" in sys.argv:popup.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-menu.png")))
+                        popup.close()
+                QTimer.singleShot(130,close_popup);win.mode.showPopup()
+                def close_message():
+                    box=QApplication.activeModalWidget()
+                    if box:box.reject()
+                QTimer.singleShot(120,close_message)
+                QMessageBox.question(win,"Сохранить изменения?","Сохранить профиль?",QMessageBox.StandardButton.Save|QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel)
                 if diagnostics:logfile.write("Проверка завершена\n")
             except Exception as exc:
                 errors.append(str(exc))
