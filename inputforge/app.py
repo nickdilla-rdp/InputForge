@@ -280,7 +280,8 @@ class App(QMainWindow):
         self.target_caption.setText(output(self.target_value))
         while self.target_icons.count():
             item=self.target_icons.takeAt(0)
-            if item.widget():item.widget().hide();item.widget().setParent(None);item.widget().deleteLater()
+            widget=item.widget()
+            if widget:widget.hide();widget.deleteLater()
         for k in keys[:5]:
             w=QLabel();w.setPixmap(icon(k).pixmap(QSize(40,30)));w.setToolTip(compact_name(k));self.target_icons.addWidget(w)
         if len(keys)>5:self.target_icons.addWidget(label(f"+{len(keys)-5}","muted"))

@@ -175,7 +175,8 @@ class KeyPicker(QDialog):
         self.chosen.setText("Сочетание: "+summary(self.keys))
         while self.selected_layout.count():
             item=self.selected_layout.takeAt(0)
-            if item.widget():item.widget().hide();item.widget().setParent(None);item.widget().deleteLater()
+            widget=item.widget()
+            if widget:widget.hide();widget.deleteLater()
         for k in self.keys:
             b=QPushButton(compact_name(k)+"  ×");b.setIcon(icon(k));b.setIconSize(QSize(32,24));b.setToolTip("Удалить "+title(k));b.clicked.connect(lambda _,k=k:self.toggle(k));self.selected_layout.addWidget(b)
         if not self.keys:self.selected_layout.addWidget(QLabel("Пока ничего не выбрано"))
