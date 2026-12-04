@@ -124,6 +124,7 @@ jobs:
         with:
           python-version: '3.12'
           architecture: 'x64'
+      - run: python -m pip install truststore==0.10.5 certifi==2026.11.20
       - name: Проверка обновления предыдущего релиза
         env:
           GH_TOKEN: ${{ github.token }}
