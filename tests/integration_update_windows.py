@@ -13,7 +13,7 @@ def run():
     if hasattr(sys.stdout,"reconfigure"):sys.stdout.reconfigure(encoding="utf-8")
     if os.environ.get("GITHUB_ACTIONS")!="true" or sys.platform!="win32":
         raise RuntimeError("Интеграционная проверка предназначена только для Windows CI.")
-    releases=json.loads(updater.fetch_small(updater.RELEASES,3*1024*1024))
+    releases=json.loads(subprocess.check_output(["gh","api",f"repos/{updater.REPO}/releases?per_page=30"],timeout=30))
     version=updater.version_tuple(__version__)
     old_releases=[]
     for release in releases:

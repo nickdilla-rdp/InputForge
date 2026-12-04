@@ -112,6 +112,8 @@ jobs:
           python-version: '3.12'
           architecture: 'x64'
       - name: Проверка обновления предыдущего релиза
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $env:PYTHONPATH = $PWD.Path
