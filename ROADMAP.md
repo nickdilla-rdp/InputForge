@@ -1,14 +1,12 @@
-# Roadmap
+# План разработки InputForge
 
-Stages are goals, not commitments to driver or game compatibility.
+- **0.1 — основа:** XInput, профили, переназначение в клавиатуру и мышь, удержание/переключение/турбо.
+- **0.2 — рабочая область и установка:** интерфейс, установщик и автоматическая публикация сборок.
+- **0.3 — новый дизайн и обновления:** русская локализация, объёмный контроллер с выносками, встроенное обновление.
+- **0.4 — устройства ввода:** Raw Input и HID, клавиатура и мышь как источники, поддержка PlayStation и Nintendo, несколько устройств.
+- **0.5 — виртуальные устройства:** исследование поддерживаемых и подписанных драйверов с подходящей лицензией, виртуальные Xbox и PlayStation, безопасная установка и удаление драйвера.
+- **0.6 — расширенные профили:** слои, сочетания, последовательности ввода, автопереключение по процессу, гироскоп и тачпад.
+- **0.7 — удобство:** системный трей, библиотека профилей, совместимость и доступность.
+- **1.0 — стабильная версия:** тесты физического оборудования, матрица совместимости, воспроизводимые сборки, цифровая подпись, проверка безопасности.
 
-- **0.1 — functional foundation**: XInput input monitor, editable profiles, keyboard/mouse output, hold/toggle/turbo, curves, test suite and build pipeline.
-- **0.2 — desktop workbench & installation**: Interactive controller diagram, live curve graph, branded installer and versioned preview releases.
-- **0.3 — input coverage**: Raw Input and HID adapters; keyboard/mouse as sources; device IDs; PlayStation and Nintendo adapters; multi-device inputs; accessible UI and localization.
-- **0.4 — virtual outputs**: evaluate maintained, appropriately licensed, signed virtual-controller APIs. Xbox and PlayStation output backends, clear optional-driver installation and removal. Windows x64/ARM64 testing. No custom kernel driver until security review and signing.
-- **0.5 — advanced profiles**: shift layers, chords, macro sequences with cancel/release handling, process-based profile switching, gyro and touchpad.
-- **0.6 — usability**: tray mode, profile library, visual controller layout, game-specific compatibility notes.
-- **1.0 — release**: reproducible CI, integration and hardware tests, documented support matrix, packaging, code-signing strategy, security and accessibility review.
-
-## Compatibility
-Windows 10/11 desktop, x64 first; ARM64 after testing. No promise of support for every controller or game. No anti-cheat evasion, kernel security bypass, or unofficial modified drivers.
+Windows 10/11 x64 — основная платформа, ARM64 после тестирования. Обход античитов и защит ядра не входит в планы.

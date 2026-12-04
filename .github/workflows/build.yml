@@ -1,4 +1,4 @@
-name: Windows build
+name: Сборка Windows
 on:
   push:
   pull_request:
@@ -17,14 +17,14 @@ jobs:
         with:
           python-version: '3.12'
           architecture: 'x64'
-      - run: python -m unittest discover -s tests -v
-      - name: Exercise the desktop interface
-        timeout-minutes: 2
-        run: python launch.py --smoke-test
       - run: python -m pip install -r requirements-build.txt
-      - name: Build the portable application
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name InputForge --icon assets/inputforge.ico --add-data "assets/inputforge.ico;assets" launch.py
-      - name: Build installer
+      - run: python -m unittest discover -s tests -v
+      - name: Проверка интерфейса
+        timeout-minutes: 2
+        run: python launch.py --smoke-test --screenshot InputForge-preview.png
+      - name: Сборка переносимой версии
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name InputForge --icon assets/inputforge.ico --add-data "assets/inputforge.ico;assets" --add-data "assets/controller.webp;assets" launch.py
+      - name: Сборка установщика
         shell: pwsh
         run: |
           $version = (python -c "from inputforge import __version__; print(__version__)").Trim()
@@ -32,7 +32,7 @@ jobs:
           if (-not (Test-Path $iscc)) { $iscc = (Get-Command ISCC.exe -ErrorAction Stop).Source }
           & $iscc "/DAppVersion=$version" "installer\InputForge.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed: $LASTEXITCODE" }
-      - name: Verify installation in a custom folder
+      - name: Проверка установки в выбранную папку
         timeout-minutes: 4
         shell: pwsh
         run: |
@@ -42,12 +42,19 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
           $exe = Join-Path $target 'InputForge.exe'
           if (-not (Test-Path $exe)) { throw "Custom destination was not used" }
+          python -c "import sys; from inputforge.updater import installed_at; assert installed_at(sys.argv[1])" "$exe"
+          if ($LASTEXITCODE -ne 0) { throw "Не удалось определить установленную версию" }
           $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Packaged app smoke test failed: $($p.ExitCode)" }
           $uninstall = Get-ChildItem "$target\unins*.exe" | Select-Object -First 1
           $p = Start-Process -FilePath $uninstall.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
           if (Test-Path $exe) { throw "Uninstall did not remove the application" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InputForge-preview
+          path: InputForge-preview.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: InputForge-Windows-x64
@@ -72,7 +79,7 @@ jobs:
         with:
           name: InputForge-Windows-x64
           path: release-assets
-      - name: Publish a new version once
+      - name: Публикация новой версии
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -87,5 +94,5 @@ jobs:
           sha256sum InputForge.exe InputForge-Setup-*-x64.exe > SHA256SUMS.txt
           gh release create "$TAG" InputForge.exe InputForge-Setup-*-x64.exe SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "InputForge $TAG (developer preview)" \
-            --notes "Free, MIT-licensed Windows 10/11 x64 developer preview with redesigned controller workbench, portable application and installer with a custom installation directory. XInput controller to keyboard/mouse remapping; no virtual controller yet. Automated tests and installation checks passed on Windows. Physical controller compatibility is not yet verified. Unsigned executable; download only from this repository and verify SHA256SUMS.txt before use."
+            --prerelease --title "InputForge $TAG — предварительная версия" \
+            --notes "Бесплатная предварительная версия для Windows 10/11 x64. Новый русскоязычный интерфейс, объёмная схема контроллера, встроенный механизм обновления, установщик с выбором папки. Поддержка XInput → клавиатура и мышь. Виртуальный контроллер пока не реализован. Пройдены автоматические тесты и проверка установки на Windows. Совместимость с реальным оборудованием требует тестирования. Файлы пока не имеют цифровой подписи; скачивайте только из данного репозитория. SHA256SUMS.txt содержит контрольные суммы."

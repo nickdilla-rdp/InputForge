@@ -1,4 +1,4 @@
-"""Windows XInput and SendInput adapter. No driver installation."""
+"""Адаптер Windows XInput и SendInput. Без установки драйвера."""
 import ctypes as c
 from ctypes import wintypes as w
 import sys
@@ -15,13 +15,13 @@ def axis(n):
     return n/(32768 if n<0 else 32767)
 class XInput:
     def __init__(self):
-        if sys.platform != "win32": raise OSError("Windows required")
+        if sys.platform != "win32": raise OSError("Требуется Windows")
         for dll in ("xinput1_4.dll","xinput9_1_0.dll"):
             try:
                 self.dll = c.WinDLL(dll, winmode=0x800)
                 break
             except OSError: pass
-        else: raise OSError("XInput is unavailable")
+        else: raise OSError("XInput недоступен")
         self.get = self.dll.XInputGetState
         self.get.argtypes = [c.c_uint32,c.POINTER(XState)]
         self.get.restype = c.c_uint32
@@ -50,7 +50,7 @@ class SendOutput:
         self.send.restype = w.UINT
     def _send(self,event):
         if self.send(1,c.byref(event),c.sizeof(Input)) != 1:
-            raise OSError(c.get_last_error(),"SendInput failed (target may have higher privileges)")
+            raise OSError(c.get_last_error(),"Ошибка SendInput (целевое приложение может иметь повышенные права)")
     def key(self,name,down):
         if name in ("Mouse1","Mouse2","Mouse3"):
             flag = {"Mouse1":2,"Mouse2":8,"Mouse3":32}[name] * (1 if down else 2)

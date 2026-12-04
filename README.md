@@ -1,50 +1,57 @@
 # InputForge
 
-<img src="assets/inputforge.png" width="96" alt="InputForge mark">
+<img src="assets/inputforge.png" width="96" alt="Логотип InputForge">
 
-**Free, open-source input remapping for Windows.** An independent project, not affiliated with reWASD or Microsoft.
+**Бесплатная студия управления для Windows с открытым исходным кодом.** Независимый проект, не связанный с reWASD или Microsoft.
 
-## v0.2.0 — developer preview
+## v0.3.0 — предварительная версия
 
-- Read up to four XInput controller slots (one selected at a time).
-- Map controller buttons, triggers and left stick directions to keyboard keys, mouse buttons or simultaneous key combinations.
-- Hold, toggle and turbo modes.
-- Right-stick mouse movement, adjustable radial dead zone, response exponent, speed and vertical inversion.
-- Redesigned dark controller workbench with an interactive controller diagram, assignment editor, response curve graph, live input monitor and JSON profile import/export.
-- Installer in English and Russian, custom installation folder, optional desktop shortcut, uninstaller.
-- Mapping starts disabled and requires explicit enabling. Disconnection and normal exit release outputs.
-- No telemetry, accounts, network requests, elevation or bundled drivers.
+- Русский интерфейс по умолчанию: объёмное изображение контроллера, интерактивные выноски назначений, редактор кнопок и настройка стиков.
+- Поддержка до четырёх слотов XInput (один активный слот за раз).
+- Переназначение кнопок, триггеров и направлений левого стика на клавиатуру, мышь и сочетания клавиш.
+- Удержание, переключение и турбо; настройка мёртвой зоны, кривой отклика и скорости мыши.
+- Диагностика ввода, сохранение, импорт и экспорт профилей JSON.
+- Установщик с выбором каталога, русский язык по умолчанию, поддержка английского в мастере установки и штатное удаление.
+- Встроенная проверка обновлений из официального репозитория. После подтверждения пользователя обновление проверяет размер и SHA-256, заменяет установленную или переносимую версию и перезапускает программу.
+- Без рекламы, учётных записей, телеметрии и скрытых сетевых запросов. Сеть используется только для проверки и загрузки обновлений по запросу.
 
-This first milestone is **not** yet a full replacement for reWASD. The mapping engine is unit-tested; compatibility with physical Windows hardware still needs verification. Output via SendInput does not suppress the original controller input, and some games may not accept synthetic input. Do not use remapping where game rules prohibit it.
+Это пока не полная замена reWASD. Виртуальные контроллеры и HID-устройства ещё не реализованы. Физические геймпады и совместимость с конкретными играми требуют проверки; SendInput не подавляет исходный ввод. Не используйте переназначение там, где его запрещают правила игры.
 
-## Download and install (Windows 10/11 x64)
+## Установка
 
-Open [Releases](https://github.com/nickdilla-rdp/InputForge/releases) and download the versioned Setup EXE. The wizard lets you choose your install directory (default: your local Programs folder); no administrator rights are required for the default location. The portable EXE is also provided. The binaries are unsigned developer previews; verify the published SHA-256 checksums.
+Откройте [Releases](https://github.com/nickdilla-rdp/InputForge/releases) и скачайте установщик `InputForge-Setup-<версия>-x64.exe` либо переносимый `InputForge.exe`. Мастер установки позволяет выбрать каталог; по умолчанию используется папка программ текущего пользователя.
 
-## Run from source (Windows 10/11)
-Install a supported Python 3.12 distribution from python.org with Tkinter, then in the project folder:
+Исполняемые файлы пока не подписаны. Скачивайте только из данного репозитория, проверяйте контрольные суммы из `SHA256SUMS.txt`. Контрольная сумма подтверждает целостность файла, но не заменяет цифровую подпись.
+
+### Обновления
+
+Нажмите **Обновления** в правом верхнем углу. Если доступна новая версия, подтвердите скачивание. После проверки файла программа сохранит текущий профиль, завершит активные назначения, применит обновление в текущей папке и перезапустится. Встроенное обновление доступно начиная с v0.3.0. Профили находятся отдельно от исполняемого файла в `%LOCALAPPDATA%\InputForge`.
+
+## Запуск из исходного кода
+
+Установите Python 3.12 с Tkinter, затем в папке проекта:
 
 ```powershell
+py -3.12 -m pip install -r requirements-build.txt
 py -3.12 -m inputforge
 ```
 
-Select your controller slot under Input monitor, edit the profile, then click **Enable mapping**. Test in Notepad before using a game. To stop, click Disable mapping or press F8/Escape while the app is focused. Unplugging the controller also stops mapping. If abnormal shutdown leaves a key pressed, tap/release it physically.
+Выберите слот контроллера, настройте раскладку и нажмите **Активировать**. Для остановки нажмите кнопку остановки или F8/Esc в окне программы. Отключение контроллера освобождает назначения.
 
-## Build a portable executable
+## Сборка и тестирование
+
 ```powershell
-py -3.12 -m pip install -r requirements-build.txt
-py -3.12 -m PyInstaller --noconfirm --clean --onefile --windowed --name InputForge --icon assets/inputforge.ico --add-data "assets/inputforge.ico;assets" launch.py
-```
-Output: `dist/InputForge.exe`. To compile the installer, use Inno Setup 6: `ISCC installer\InputForge.iss`. GitHub Actions builds on Windows, exercises the GUI and installs/uninstalls in a custom folder before creating a versioned pre-release. The executable is unsigned until a code-signing process is established.
-
-## Test
-```sh
-python -m unittest discover -s tests -v
+py -3.12 -m unittest discover -s tests -v
+py -3.12 launch.py --smoke-test
+py -3.12 -m PyInstaller --noconfirm --clean --onefile --windowed --name InputForge --icon assets/inputforge.ico --add-data "assets/inputforge.ico;assets" --add-data "assets/controller.webp;assets" launch.py
+ISCC installer\InputForge.iss
 ```
 
-## Roadmap
-See [ROADMAP.md](ROADMAP.md). InputForge is MIT-licensed and welcomes contributions.
+GitHub Actions проверяет движок, интерфейс, установку и удаление в пользовательской папке перед публикацией предварительной версии.
 
-## API references
+План разработки: [ROADMAP.md](ROADMAP.md). Лицензия: [MIT](LICENSE).
+
+## Документация API
+
 - [Microsoft XInput](https://learn.microsoft.com/en-us/windows/win32/api/xinput/)
 - [Microsoft SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)

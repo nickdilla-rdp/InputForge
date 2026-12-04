@@ -1,340 +1,437 @@
-"""InputForge's native controller workbench."""
+"""Русскоязычная рабочая область InputForge."""
 import os
+import queue
 import sys
+import threading
 import time
+import webbrowser
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from . import __version__
+from tkinter import filedialog, messagebox
+from PIL import Image, ImageTk
+from . import __version__, updater
 from .core import Profile, Binding, BUTTONS, TARGETS, MODES, Engine, State, curve
 from .windows import XInput, SendOutput
 
-BG="#0b101b"; SIDE="#0f1624"; PANEL="#131d2d"; FIELD="#19273a"; LINE="#26364c"
-FG="#f0f5ff"; MUTED="#92a3bb"; ACCENT="#73e5c0"; BLUE="#6ca9ff"; DIM="#3f5772"
+BG="#101417"; PANEL="#1b2024"; CARD="#232a2e"; FIELD="#2b3338"; LINE="#39464c"
+FG="#eef3f2"; MUTED="#99a5a6"; ACCENT="#81e9d1"; GOLD="#e5ca83"; BLUE="#679fbd"
 FONT="Segoe UI"
-
+ASSETS=Path(__file__).resolve().parent.parent/"assets"
+DISPLAY_NAMES={"D-pad Up":"Крест. ↑","D-pad Down":"Крест. ↓","D-pad Left":"Крест. ←","D-pad Right":"Крест. →",
+               "Left Up":"Стик ↑","Left Down":"Стик ↓","Left Left":"Стик ←","Left Right":"Стик →",
+               "Back":"Назад","Start":"Меню","LS":"Левый стик","RS":"Правый стик"}
+OUTPUT_NAMES={"Mouse1":"ЛКМ","Mouse2":"ПКМ","Mouse3":"СКМ","Space":"Пробел","Enter":"Enter"}
+MODE_NAMES={"hold":"Удержание","toggle":"Переключение","turbo":"Турбо"}
+def display_key(v):return " + ".join(OUTPUT_NAMES.get(x.strip(),x.strip()) for x in v.split("+")) if v.strip() else "—"
 def label(parent,text="",size=10,color=FG,bg=PANEL,bold=False,**kw):
-    return tk.Label(parent,text=text,font=(FONT,size,"bold" if bold else "normal"),
-                    fg=color,bg=bg,anchor="w",**kw)
+    return tk.Label(parent,text=text,font=(FONT,size,"bold" if bold else "normal"),anchor="w",fg=color,bg=bg,**kw)
+def panel(parent,bg=PANEL):
+    return tk.Frame(parent,bg=bg,highlightthickness=1,highlightbackground=LINE)
+def flat(parent,text,command,bg=FIELD,fg=FG,**kw):
+    b=tk.Button(parent,text=text,command=command,bg=bg,fg=fg,activebackground="#46585a",activeforeground=FG,
+                font=(FONT,10,"bold"),relief="flat",bd=0,highlightthickness=0,padx=12,pady=9,cursor="hand2",**kw)
+    return b
+def field(parent,var,width=12):
+    return tk.Entry(parent,textvariable=var,width=width,bg=FIELD,fg=FG,insertbackground=ACCENT,relief="flat",
+                    bd=7,highlightthickness=0,font=(FONT,11))
 
-def section(parent,bg=PANEL,**kw):
-    return tk.Frame(parent,bg=bg,highlightthickness=1,highlightbackground=LINE,**kw)
-
-class ControllerDiagram(tk.Canvas):
-    """Original vector rendering; every controller button is selectable."""
-    def __init__(self,parent,select):
-        super().__init__(parent,bg=PANEL,highlightthickness=0,height=300)
-        self.select=select; self.current="A"; self.state=State(); self.connected=False
+class ControllerCanvas(tk.Canvas):
+    """Фоторендер с привязанными интерактивными точками управления."""
+    LEFT=[("LT",.21,.05),("LB",.23,.10),("LS",.23,.30),("D-pad Up",.367,.47),
+          ("D-pad Left",.326,.535),("D-pad Right",.41,.535),("D-pad Down",.367,.61),("Start",.445,.32)]
+    RIGHT=[("RT",.78,.05),("RB",.77,.10),("Y",.785,.22),("X",.724,.32),("B",.848,.32),
+           ("A",.785,.42),("RS",.64,.52),("Back",.555,.32)]
+    def __init__(self,parent,select,mapping):
+        super().__init__(parent,highlightthickness=0,bg=BG,height=430)
+        self.select=select;self.mapping=mapping;self.state=None;self.selected="A";self.photo=None;self.photo_size=None
+        self.original=Image.open(ASSETS/"controller.webp").convert("RGBA")
         self.bind("<Configure>",lambda _:self.draw())
-    def update_state(self,state,current=None):
-        s=state or State(); current=current or self.current
-        if s!=self.state or current!=self.current or (state is not None)!=self.connected:
-            self.state=s; self.current=current; self.connected=state is not None; self.draw()
+        self.bind("<Button-1>",self.clicked);self.bind("<Motion>",self.hover)
+    def key_at(self,x,y):
+        for item in reversed(self.find_overlapping(x-3,y-3,x+3,y+3)):
+            for tag in self.gettags(item):
+                if tag.startswith("input:"):return tag[6:]
+        return None
+    def clicked(self,event):
+        k=self.key_at(event.x,event.y)
+        if k:self.select(k)
+    def hover(self,event):
+        self.configure(cursor="hand2" if self.key_at(event.x,event.y) else "")
+    def show_state(self,state,selected):
+        if state!=self.state or selected!=self.selected:
+            self.state=state;self.selected=selected;self.draw()
     def draw(self):
+        w,h=self.winfo_width(),self.winfo_height()
+        if w<100 or h<100:return
         self.delete("all")
-        w=max(self.winfo_width(),1); h=max(self.winfo_height(),1); scale=min(w/510,h/320)
-        ox=(w-510*scale)/2; oy=(h-320*scale)/2
-        def pts(xs): return [v*scale+(ox if i%2==0 else oy) for i,v in enumerate(xs)]
-        def oval(x,y,r,fill,outline=LINE,width=1,tags=()):
-            return self.create_oval(*pts((x-r,y-r,x+r,y+r)),fill=fill,outline=outline,width=max(1,width*scale),tags=tags)
-        def txt(x,y,value,color=FG,size=12,tags=()):
-            return self.create_text(*pts((x,y)),text=value,fill=color,font=(FONT,max(8,int(size*scale)),"bold"),tags=tags)
-        def poly(coords,fill,outline=LINE,width=1,smooth=False,tags=()):
-            return self.create_polygon(*pts(coords),fill=fill,outline=outline,width=max(1,width*scale),smooth=smooth,tags=tags)
-        def bind(key,tag):
-            self.tag_bind(tag,"<Button-1>",lambda _,k=key:self.select(k))
-            self.tag_bind(tag,"<Enter>",lambda _:self.configure(cursor="hand2"))
-            self.tag_bind(tag,"<Leave>",lambda _:self.configure(cursor=""))
-        pressed=set(self.state.buttons)
-        for k,v in zip(("LT","RT"),self.state.triggers):
-            if v>.45: pressed.add(k)
-        def control(key,x,y,r,legend=None):
-            tag="control_"+key.replace(" ","_")
-            active=key==self.current; held=key in pressed
-            oval(x,y,r,ACCENT if held else "#23445a" if active else FIELD,
-                 ACCENT if held or active else DIM,2 if held or active else 1,(tag,))
-            if legend is not None: txt(x,y,legend,BG if held else FG,11,(tag,))
-            bind(key,tag)
-        # Layered body, grips and shoulder plates; original silhouette.
-        poly((68,100,102,64,174,68,213,77,298,77,337,68,407,64,443,100,467,177,
-              467,245,451,279,426,282,386,247,335,202,315,194,195,194,175,202,
-              124,247,84,282,59,279,43,245,43,177),"#0b121e","#0b121e",smooth=True)
-        poly((68,90,102,55,174,59,213,68,298,68,337,59,407,55,443,90,465,167,
-              462,235,448,268,426,273,386,240,335,194,315,184,195,184,175,194,
-              124,240,84,273,62,267,48,235,45,167),"#233247","#4c6380",2,True)
-        poly((79,104,113,76,171,80,202,88,308,88,339,80,397,76,431,104,440,156,
-              420,191,370,202,330,174,180,174,140,202,90,191,70,156),"#1c293c","#2d4159",1,True)
-        for key,x,y in (("LT",142,34),("RT",368,34),("LB",142,63),("RB",368,63)):
-            tag="control_"+key; held=key in pressed; active=key==self.current
-            poly((x-42,y-12,x+42,y-12,x+46,y,x+40,y+12,x-40,y+12,x-46,y),ACCENT if held else FIELD,ACCENT if held or active else DIM,1,False,(tag,))
-            txt(x,y,key,BG if held else FG,10,(tag,));bind(key,tag)
-        for key,x,y in (("Y",374,110),("X",350,134),("B",398,134),("A",374,158)):
-            control(key,x,y,16,key)
-        for key,x,y,tagtext in (("D-pad Up",184,146,"↑"),("D-pad Down",184,182,"↓"),("D-pad Left",166,164,"←"),("D-pad Right",202,164,"→")):
-            control(key,x,y,10,tagtext)
-        for key,x,y,xy in (("LS",122,115,self.state.left),("RS",300,164,self.state.right)):
-            oval(x,y,32,"#101a29","#435b76",2)
-            control(key,x+xy[0]*8,y-xy[1]*8,23,key)
-        control("Back",228,113,11,"−");control("Start",282,113,11,"+")
-        oval(255,86,13,"#101a29",ACCENT if self.connected else DIM,2);txt(255,86,"F",ACCENT,12)
-        for k,x in (("Left Up",110),("Left Down",192),("Left Left",274),("Left Right",356)):
-            tag="control_"+k.replace(" ","_"); active=k==self.current
-            poly((x-37,282,x+37,282,x+37,307,x-37,307),"#23445a" if active else FIELD,ACCENT if active else LINE,1,False,(tag,))
-            txt(x,294,k.replace("Left ","L · "),ACCENT if active else MUTED,9,(tag,));bind(k,tag)
+        # Умеренный градиент, световое пятно и сетка — собственный стиль.
+        for i in range(30):
+            y=i*h/30;color=(16+int(9*i/30),20+int(8*i/30),23+int(7*i/30))
+            self.create_rectangle(0,y,w,y+h/30+1,fill="#%02x%02x%02x"%color,outline="")
+        for n in range(1,5):
+            r=n*min(w,h)*.13
+            self.create_oval(w/2-r,h*.46-r,w/2+r,h*.46+r,outline="#293637",width=1)
+        self.create_text(17,18,text="XINPUT  /  РАСКЛАДКА",anchor="w",fill=MUTED,font=(FONT,9,"bold"))
+        self.create_text(w-17,18,text="● ПОДКЛЮЧЁН" if self.state else "○ НЕТ УСТРОЙСТВА",anchor="e",fill=ACCENT if self.state else MUTED,font=(FONT,9,"bold"))
+        margin=max(93,min(118,w*.16));iw=int(min(w-2*margin,h*1.22));ih=int(iw*2/3)
+        if iw<50:return
+        x0=(w-iw)/2;y0=max(50,(h-ih)/2-7)
+        if self.photo_size!=(iw,ih):
+            self.photo=ImageTk.PhotoImage(self.original.resize((iw,ih),Image.Resampling.LANCZOS));self.photo_size=(iw,ih)
+        self.create_image(w/2,y0+ih/2,image=self.photo)
+        s=self.state or State();held=set(s.buttons)
+        for key,v in zip(("LT","RT"),s.triggers):
+            if v>.45:held.add(key)
+        for side,items in (("left",self.LEFT),("right",self.RIGHT)):
+            for idx,(key,ux,uy) in enumerate(items):
+                endx=x0+ux*iw;endy=y0+uy*ih
+                # Выноски упорядочены независимо от координат, чтобы подписи оставались читаемыми.
+                start_y=max(48,y0-8);end_y=min(h-52,y0+ih+10)
+                y=start_y+idx*(end_y-start_y)/(len(items)-1);active=key==self.selected;down=key in held
+                color=ACCENT if active or down else "#768d8a";tag="input:"+key
+                edge=margin-6 if side=="left" else w-margin+6
+                bend=x0-10 if side=="left" else x0+iw+10
+                self.create_line(edge,y,bend,y,endx,endy,fill=color,width=2 if active or down else 1,tags=(tag,))
+                self.create_oval(endx-5,endy-5,endx+5,endy+5,fill=ACCENT if down else BG,outline=color,width=2,tags=(tag,))
+                x=9 if side=="left" else w-margin+14
+                width=margin-17; fill="#314440" if active else "#222c2f"
+                self.create_rectangle(x,y-15,x+width,y+15,fill=fill,outline=color if active else "#354447",tags=(tag,))
+                k=DISPLAY_NAMES.get(key,key)
+                self.create_text(x+5,y-5,text=k,anchor="w",fill=FG,font=(FONT,8,"bold"),tags=(tag,))
+                output=display_key(self.mapping(key))
+                if len(output)>14:output=output[:12]+"…"
+                self.create_text(x+5,y+8,text=output,anchor="w",fill=GOLD if output!="—" else MUTED,font=(FONT,8),tags=(tag,))
+        # Цифровые направления левого стика также остаются доступны.
+        keys=("Left Up","Left Down","Left Left","Left Right");bw=min(74,(w-30)/4)
+        left=w/2-2*bw; y=h-22
+        for i,key in enumerate(keys):
+            x=left+i*bw;tag="input:"+key;selected=key==self.selected
+            self.create_rectangle(x+2,y-13,x+bw-2,y+12,fill="#314440" if selected else "#222c2f",
+                                  outline=ACCENT if selected else LINE,tags=(tag,))
+            self.create_text(x+bw/2,y,text=DISPLAY_NAMES[key],fill=ACCENT if selected else MUTED,font=(FONT,8,"bold"),tags=(tag,))
 
 class App:
-    def __init__(self,root):
-        self.root=root; self.input=None; self.engine=None; self.running=False; self.error=""
-        self.last_visual=0.; self.current_state=None; self.selected="A"; self.updating=False
-        root.title(f"InputForge  •  Controller Studio  |  {__version__}")
-        root.geometry("1240x800"); root.minsize(1040,680); root.configure(bg=BG)
-        icon=Path(__file__).resolve().parent.parent/"assets"/"inputforge.ico"
-        if sys.platform=="win32" and icon.is_file():
-            try:root.iconbitmap(str(icon))
-            except tk.TclError:pass
+    def __init__(self,root,smoke=False):
+        self.root=root;self.smoke=smoke; self.input=None;self.engine=None;self.running=False;self.error=""
+        self.current_state=None;self.last_visual=0.;self.selected="A";self.updating=False
+        self.update_busy=False;self.available_update=None;self.events=queue.Queue();self.closed=False
+        root.title(f"InputForge | Студия управления · {__version__}")
+        root.geometry("1320x820");root.minsize(1110,700);root.configure(bg=BG)
+        try:root.iconbitmap(str(ASSETS/"inputforge.ico"))
+        except tk.TclError:pass
         self.path=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"InputForge"/"profile.json"
         self.profile=Profile.default()
-        if self.path.exists():
-            try: self.profile=Profile.load(self.path)
-            except (OSError,ValueError,TypeError,AttributeError) as exc: self.error=f"Profile ignored: {exc}"
-        try: self.input=XInput()
-        except OSError as exc: self.error=str(exc)
-        self.style=ttk.Style(root); self.style.theme_use("clam")
-        for name,opts in {
-            ".":dict(background=BG,foreground=FG,fieldbackground=FIELD,font=(FONT,10)),
-            "TButton":dict(background=FIELD,foreground=FG,padding=(12,9),borderwidth=0,focuscolor=ACCENT),
-            "Accent.TButton":dict(background=ACCENT,foreground=BG,padding=(18,11),font=(FONT,10,"bold"),borderwidth=0),
-            "TCombobox":dict(fieldbackground=FIELD,foreground=FG,background=FIELD,arrowcolor=MUTED,bordercolor=LINE,padding=6),
-            "TEntry":dict(fieldbackground=FIELD,foreground=FG,bordercolor=LINE,padding=7,insertcolor=FG),
-            "TCheckbutton":dict(background=PANEL,foreground=FG),
-            "Horizontal.TScale":dict(background=PANEL,troughcolor=FIELD,bordercolor=LINE,sliderrelief="flat"),
-            "Treeview":dict(background=PANEL,fieldbackground=PANEL,foreground=FG,rowheight=27,borderwidth=0,font=(FONT,10)),
-            "Treeview.Heading":dict(background=FIELD,foreground=MUTED,font=(FONT,9,"bold"),padding=6),
-            "Vertical.TScrollbar":dict(background=FIELD,troughcolor=PANEL,arrowcolor=MUTED),
-        }.items(): self.style.configure(name,**opts)
-        self.style.map("TButton",background=[("active","#2a4058")])
-        self.style.map("Accent.TButton",background=[("active","#a2f8df")])
-        self.style.map("TCombobox",fieldbackground=[("readonly",FIELD)],foreground=[("readonly",FG)],selectbackground=[("readonly",FIELD)],selectforeground=[("readonly",FG)])
-        root.option_add("*TCombobox*Listbox.background",FIELD); root.option_add("*TCombobox*Listbox.foreground",FG)
-        root.option_add("*TCombobox*Listbox.selectBackground",DIM)
-        self.style.map("Treeview",background=[("selected","#284257")],foreground=[("selected",ACCENT)])
-        self.name=tk.StringVar(); self.status=tk.StringVar(value="MAPPING OFF"); self.device_status=tk.StringVar(value="No controller detected")
-        self.note=tk.StringVar(value=self.error or "Ready  ·  F8 / Esc in this window stops mapping.")
-        self.device=tk.IntVar(value=0); self.live=tk.StringVar(value="No controller")
-        self.binding_count=tk.StringVar(value="0 mapped")
+        if self.path.exists() and not smoke:
+            try:self.profile=Profile.load(self.path)
+            except (OSError,ValueError,TypeError,AttributeError):self.error="Не удалось загрузить профиль."
+        if self.profile.name=="Default":self.profile.name="Основной"
+        try:self.input=XInput()
+        except OSError:self.error="Подключите совместимый XInput-контроллер."
+        self.name=tk.StringVar();self.status=tk.StringVar(value="Не активно");self.device_status=tk.StringVar(value="Контроллер не подключён")
+        self.note=tk.StringVar(value=self.error or "Готово  ·  F8 / Esc останавливает назначение в этом окне.")
+        self.device=tk.IntVar(value=0);self.live=tk.StringVar(value="Нет данных")
+        self.binding_count=tk.StringVar()
         self.rows={k:(tk.StringVar(),tk.StringVar(value="hold")) for k in BUTTONS}
         self.vars={k:tk.DoubleVar() for k in ("deadzone","exponent","sensitivity","turbo_hz")}
         self.vars.update({k:tk.BooleanVar() for k in ("mouse_enabled","invert_y")})
-        shell=tk.Frame(root,bg=BG); shell.pack(fill="both",expand=True)
-        sidebar=tk.Frame(shell,bg=SIDE,width=192); sidebar.pack(side="left",fill="y"); sidebar.pack_propagate(False)
-        brand=tk.Frame(sidebar,bg=SIDE); brand.pack(fill="x",padx=20,pady=(23,30))
-        label(brand,"◆  INPUT",17,ACCENT,SIDE,True).pack(anchor="w")
-        label(brand,"FORGE",21,FG,SIDE,True).pack(anchor="w")
-        label(brand,"CONTROLLER STUDIO",8,MUTED,SIDE,True).pack(anchor="w",pady=4)
-        label(sidebar,"WORKSPACE",9,MUTED,SIDE,True).pack(anchor="w",padx=20,pady=9)
+        self.top=tk.Frame(root,bg=BG);self.top.pack(fill="x",padx=24,pady=(19,12))
+        brand=tk.Frame(self.top,bg=BG);brand.pack(side="left")
+        label(brand,"◆",24,ACCENT,BG,True).pack(side="left",padx=(0,8))
+        label(brand,"INPUTFORGE",19,FG,BG,True).pack(side="left")
         self.nav={}
-        for id_,caption in (("mapping","01   Button mapping"),("sticks","02   Stick lab"),("monitor","03   Live monitor")):
-            b=tk.Button(sidebar,text=caption,anchor="w",bg=SIDE,fg=MUTED,activebackground=FIELD,activeforeground=FG,relief="flat",bd=0,font=(FONT,10,"bold"),padx=18,pady=13,command=lambda i=id_:self.show(i))
-            b.pack(fill="x",padx=10,pady=2);self.nav[id_]=b
-        label(sidebar,"PROFILE",9,MUTED,SIDE,True).pack(anchor="w",padx=20,pady=(26,8))
-        for title,action in (("Save profile",self.save),("Import JSON",self.load),("Export JSON",self.export),("Reset defaults",self.defaults)):
-            b=tk.Button(sidebar,text=title,anchor="w",bg=SIDE,fg=FG,activebackground=FIELD,activeforeground=ACCENT,relief="flat",bd=0,font=(FONT,10),padx=18,pady=8,command=action)
-            b.pack(fill="x",padx=10)
-        bottom=tk.Frame(sidebar,bg=SIDE);bottom.pack(side="bottom",fill="x",padx=20,pady=18)
-        label(bottom,"OPEN SOURCE",9,ACCENT,SIDE,True).pack(anchor="w")
-        label(bottom,f"v{__version__}  •  Preview",9,MUTED,SIDE).pack(anchor="w",pady=4)
-        main=tk.Frame(shell,bg=BG);main.pack(side="left",fill="both",expand=True,padx=24,pady=20)
-        top=tk.Frame(main,bg=BG);top.pack(fill="x")
-        titlebox=tk.Frame(top,bg=BG);titlebox.pack(side="left")
-        label(titlebox,"Controller workbench",23,FG,BG,True).pack(anchor="w")
-        label(titlebox,"Configure your input. Make it yours.",10,MUTED,BG).pack(anchor="w",pady=4)
-        self.run_button=ttk.Button(top,text="▶  Enable mapping",style="Accent.TButton",command=self.toggle);self.run_button.pack(side="right",pady=6)
-        status=section(main);status.pack(fill="x",pady=(18,14))
-        label(status,"PROFILE",9,MUTED,PANEL,True).pack(side="left",padx=(12,8),pady=10)
-        ttk.Entry(status,textvariable=self.name,width=16).pack(side="left")
-        label(status,"DEVICE SLOT",9,MUTED,PANEL,True).pack(side="left",padx=(18,6))
-        dev=ttk.Combobox(status,textvariable=self.device,values=(0,1,2,3),state="readonly",width=3);dev.pack(side="left");dev.bind("<<ComboboxSelected>>",lambda _:self.stop())
-        self.status_label=label(status,size=10,color=MUTED,bold=True,textvariable=self.status);self.status_label.pack(side="right",padx=12)
-        label(status,size=9,color=MUTED,textvariable=self.device_status).pack(side="right",padx=12)
-        self.pages={};self.content=tk.Frame(main,bg=BG);self.content.pack(fill="both",expand=True)
-        self.build_mapping();self.build_sticks();self.build_monitor()
-        footer=tk.Frame(main,bg=BG);footer.pack(fill="x",pady=(12,0))
-        label(footer,size=9,color=MUTED,bg=BG,textvariable=self.note,wraplength=900).pack(side="left")
-        self.populate(); self.show("mapping")
+        nav=tk.Frame(self.top,bg=BG);nav.pack(side="left",padx=30)
+        for key,text in (("mapping","Раскладка"),("profiles","Профили"),("monitor","Диагностика")):
+            b=flat(nav,text,lambda k=key:self.show(k),bg=BG,fg=MUTED);b.pack(side="left",padx=2);self.nav[key]=b
+        self.update_btn=flat(self.top,"↻  Обновления",self.check_update,bg=PANEL,fg=ACCENT);self.update_btn.pack(side="right")
+        self.run_button=flat(self.top,"▶  Активировать",self.toggle,bg=ACCENT,fg=BG);self.run_button.pack(side="right",padx=10)
+        strip=panel(root);strip.pack(fill="x",padx=24,pady=(0,12))
+        label(strip,"ПРОФИЛЬ",9,MUTED,bold=True).pack(side="left",padx=(14,9),pady=10)
+        field(strip,self.name,16).pack(side="left",pady=7)
+        label(strip,"КОНТРОЛЛЕР",9,MUTED,bold=True).pack(side="left",padx=(14,9))
+        self.slot_btn=flat(strip,"Слот 1 ▾",self.choose_slot,bg=FIELD);self.slot_btn.pack(side="left",pady=7)
+        self.status_label=label(strip,textvariable=self.status,color=MUTED,bold=True,bg=PANEL);self.status_label.pack(side="right",padx=14)
+        label(strip,textvariable=self.device_status,color=MUTED,bg=PANEL).pack(side="right",padx=12)
+        self.body=tk.Frame(root,bg=BG);self.body.pack(fill="both",expand=True,padx=24)
+        self.pages={};self.build_mapping();self.build_profiles();self.build_monitor()
+        footer=tk.Frame(root,bg=BG);footer.pack(fill="x",padx=24,pady=10)
+        label(footer,textvariable=self.note,size=9,color=MUTED,bg=BG,wraplength=980).pack(side="left")
+        label(footer,f"v{__version__}  ·  Открытый код",9,MUTED,BG).pack(side="right")
+        self.populate();self.show("mapping")
         root.protocol("WM_DELETE_WINDOW",self.close)
         root.bind("<F8>",lambda _:self.stop());root.bind("<Escape>",lambda _:self.stop())
-        root.after(8,self.tick)
+        root.after(8,self.tick);root.after(100,self.poll_events)
+    def choose_slot(self):
+        menu=tk.Menu(self.root,tearoff=0,bg=CARD,fg=FG,activebackground=FIELD,activeforeground=ACCENT,relief="flat",bd=0)
+        for i in range(4):menu.add_command(label=f"Слот {i+1}",command=lambda i=i:self.change_slot(i))
+        menu.tk_popup(self.slot_btn.winfo_rootx(),self.slot_btn.winfo_rooty()+self.slot_btn.winfo_height())
+    def change_slot(self,i):
+        self.stop();self.device.set(i);self.slot_btn.configure(text=f"Слот {i+1} ▾")
     def page(self,id_):
-        p=tk.Frame(self.content,bg=BG);self.pages[id_]=p;return p
+        p=tk.Frame(self.body,bg=BG);self.pages[id_]=p;return p
     def show(self,id_):
-        for name,page in self.pages.items():
-            page.pack_forget()
-            self.nav[name].configure(bg=FIELD if name==id_ else SIDE,fg=ACCENT if name==id_ else MUTED)
+        for k,p in self.pages.items():
+            p.pack_forget();self.nav[k].configure(fg=ACCENT if k==id_ else MUTED,bg=FIELD if k==id_ else BG)
         self.pages[id_].pack(fill="both",expand=True)
     def build_mapping(self):
-        p=self.page("mapping");p.columnconfigure(0,weight=5);p.columnconfigure(1,weight=4);p.rowconfigure(0,weight=1)
-        card=section(p);card.grid(row=0,column=0,sticky="nsew",padx=(0,12))
-        head=tk.Frame(card,bg=PANEL);head.pack(fill="x",padx=16,pady=(14,0))
-        label(head,"Controller layout",15,FG,PANEL,True).pack(side="left")
-        label(head,"XINPUT",9,ACCENT,PANEL,True).pack(side="right")
-        label(card,"Select a button directly on the controller.",10,MUTED).pack(anchor="w",padx=16,pady=6)
-        self.diagram=ControllerDiagram(card,self.select_binding);self.diagram.pack(fill="both",expand=True,padx=10)
-        edit=section(card,bg=SIDE);edit.pack(fill="x",padx=12,pady=12)
+        p=self.page("mapping");p.columnconfigure(0,minsize=228);p.columnconfigure(1,weight=1);p.columnconfigure(2,minsize=230);p.rowconfigure(0,weight=1)
+        left=panel(p);left.grid(row=0,column=0,sticky="nsew",padx=(0,10));left.grid_propagate(False)
+        label(left,"Настройка стиков",15,FG,bold=True).pack(anchor="w",padx=15,pady=(16,3))
+        label(left,"Мёртвая зона и отклик",9,MUTED).pack(anchor="w",padx=15)
+        self.radial=tk.Canvas(left,bg=PANEL,highlightthickness=0,height=122);self.radial.pack(fill="x",padx=10,pady=(5,4))
+        self.radial.bind("<Configure>",lambda _:self.draw_radial())
+        self.slider(left,"Мёртвая зона","deadzone",0,.95,.01)
+        self.slider(left,"Кривая отклика","exponent",.25,4,.05)
+        self.slider(left,"Скорость курсора","sensitivity",20,3000,10)
+        self.slider(left,"Частота турбо, Гц","turbo_hz",1,20,1)
+        self.toggle_control(left,"Правый стик → мышь","mouse_enabled")
+        self.toggle_control(left,"Инверсия оси Y","invert_y")
+        flat(left,"Сбросить настройки",self.reset_sticks,bg=FIELD,fg=MUTED).pack(side="bottom",fill="x",padx=14,pady=12)
+        center=panel(p,bg=BG);center.grid(row=0,column=1,sticky="nsew",padx=(0,10))
+        self.diagram=ControllerCanvas(center,self.select_binding,lambda k:self.rows[k][0].get());self.diagram.pack(fill="both",expand=True)
+        right=panel(p);right.grid(row=0,column=2,sticky="nsew");right.grid_propagate(False)
+        label(right,"Назначение",15,FG,bold=True).pack(anchor="w",padx=15,pady=(16,3))
+        label(right,"Выбери кнопку на геймпаде",9,MUTED).pack(anchor="w",padx=15)
         self.selected_label=tk.StringVar(value="A");self.edit_target=tk.StringVar();self.edit_mode=tk.StringVar(value="hold")
-        label(edit,"SELECTED INPUT",9,MUTED,SIDE,True).pack(anchor="w",padx=12,pady=(12,2))
-        label(edit,size=18,bg=SIDE,bold=True,textvariable=self.selected_label,color=ACCENT).pack(anchor="w",padx=12)
-        form=tk.Frame(edit,bg=SIDE);form.pack(fill="x",padx=12,pady=(8,12))
-        label(form,"Output / combo",9,MUTED,SIDE).grid(row=0,column=0,sticky="w")
-        label(form,"Activation",9,MUTED,SIDE).grid(row=0,column=1,sticky="w",padx=8)
-        self.target_box=ttk.Combobox(form,textvariable=self.edit_target,values=("",)+TARGETS,width=15)
-        self.target_box.grid(row=1,column=0,sticky="ew")
-        ttk.Combobox(form,textvariable=self.edit_mode,values=MODES,state="readonly",width=8).grid(row=1,column=1,padx=8)
-        ttk.Button(form,text="Clear",command=lambda:self.edit_target.set("")).grid(row=1,column=2)
-        form.columnconfigure(0,weight=1)
+        selected=tk.Frame(right,bg=CARD);selected.pack(fill="x",padx=14,pady=16)
+        label(selected,"ВХОД",9,MUTED,CARD,True).pack(anchor="w",padx=10,pady=(10,2))
+        label(selected,textvariable=self.selected_label,size=22,color=ACCENT,bg=CARD,bold=True).pack(anchor="w",padx=10,pady=(0,10))
+        label(right,"КЛАВИША / СОЧЕТАНИЕ",9,MUTED,bold=True).pack(anchor="w",padx=15,pady=(0,5))
+        edit=tk.Frame(right,bg=PANEL);edit.pack(fill="x",padx=14)
+        self.target_field=field(edit,self.edit_target,11);self.target_field.pack(side="left",fill="x",expand=True)
+        self.pick_btn=flat(edit,"▾",self.choose_target,bg=FIELD);self.pick_btn.configure(padx=8);self.pick_btn.pack(side="left",padx=(4,0),fill="y")
+        label(right,"Пример: Ctrl+R",9,MUTED).pack(anchor="w",padx=15,pady=(4,15))
+        label(right,"РЕЖИМ СРАБАТЫВАНИЯ",9,MUTED,bold=True).pack(anchor="w",padx=15,pady=(0,5))
+        self.mode_btns={}
+        for mode in MODES:
+            b=flat(right,MODE_NAMES[mode],lambda m=mode:self.edit_mode.set(m),bg=FIELD);b.pack(fill="x",padx=14,pady=3);self.mode_btns[mode]=b
+        flat(right,"Очистить назначение",lambda:self.edit_target.set(""),bg=PANEL,fg=MUTED).pack(fill="x",padx=14,pady=(12,6))
         self.edit_target.trace_add("write",self.edit_changed);self.edit_mode.trace_add("write",self.edit_changed)
-        table=section(p);table.grid(row=0,column=1,sticky="nsew")
-        th=tk.Frame(table,bg=PANEL);th.pack(fill="x",padx=16,pady=(14,10))
-        label(th,"Assignments",15,FG,PANEL,True).pack(side="left");label(th,size=10,color=ACCENT,bg=PANEL,textvariable=self.binding_count).pack(side="right")
-        body=tk.Frame(table,bg=PANEL);body.pack(fill="both",expand=True,padx=12,pady=(0,8))
-        self.tree=ttk.Treeview(body,columns=("input","output","mode"),show="headings",selectmode="browse")
-        for col,title,w in (("input","INPUT",105),("output","OUTPUT",95),("mode","MODE",65)):
-            self.tree.heading(col,text=title);self.tree.column(col,width=w,minwidth=60,stretch=True,anchor="w")
-        scroll=ttk.Scrollbar(body,orient="vertical",command=self.tree.yview);self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right",fill="y");self.tree.pack(side="left",fill="both",expand=True)
-        for key in BUTTONS: self.tree.insert("","end",iid=key,values=(key,"—","hold"))
-        self.tree.bind("<<TreeviewSelect>>",lambda _:self.tree_selection())
-        label(table,"Tip: type Ctrl+R for a simultaneous chord.",9,MUTED).pack(anchor="w",padx=14,pady=(0,12))
-    def tree_selection(self):
-        if not self.updating and self.tree.selection():
-            key=self.tree.selection()[0]
-            if key!=self.selected:self.select_binding(key)
+        label(right,textvariable=self.binding_count,color=ACCENT,size=10,bold=True).pack(side="bottom",anchor="w",padx=15,pady=(0,18))
+    def slider(self,parent,title,key,low,high,step):
+        row=tk.Frame(parent,bg=PANEL);row.pack(fill="x",padx=14,pady=(5,0))
+        label(row,title,9).pack(side="left")
+        value=tk.StringVar(value="");label(row,textvariable=value,size=9,color=ACCENT,bold=True).pack(side="right")
+        var=self.vars[key]
+        var.trace_add("write",lambda *_,v=var,s=value,step=step:(s.set(f"{v.get():.2f}" if step<1 else str(round(v.get()))),self.draw_radial()))
+        tk.Scale(parent,variable=var,from_=low,to=high,resolution=step,orient="horizontal",showvalue=False,
+                 bg=PANEL,fg=ACCENT,troughcolor=FIELD,activebackground=ACCENT,highlightthickness=0,bd=0,
+                 sliderrelief="flat",sliderlength=14,width=9).pack(fill="x",padx=14)
+    def toggle_control(self,parent,text,key):
+        b=flat(parent,text,lambda:self.vars[key].set(not self.vars[key].get()),bg=CARD,fg=MUTED);b.pack(fill="x",padx=14,pady=3)
+        def sync(*_):b.configure(text=("●  " if self.vars[key].get() else "○  ")+text,fg=ACCENT if self.vars[key].get() else MUTED)
+        self.vars[key].trace_add("write",sync);sync()
+    def reset_sticks(self):
+        default=Profile.default()
+        for key,var in self.vars.items():var.set(getattr(default,key))
+    def draw_radial(self):
+        if not hasattr(self,"radial"):return
+        c=self.radial;c.delete("all");w=c.winfo_width();h=c.winfo_height()
+        if w<20 or h<20:return
+        x=w/2;y=h/2;r=min(w,h)*.42
+        for i in range(1,5):
+            rr=r*i/4;c.create_oval(x-rr,y-rr,x+rr,y+rr,outline=LINE)
+        c.create_line(x-r,y,x+r,y,fill=LINE);c.create_line(x,y-r,x,y+r,fill=LINE)
+        d=self.vars["deadzone"].get()*r
+        c.create_oval(x-d,y-d,x+d,y+d,outline=GOLD,width=2)
+        c.create_oval(x-r,y-r,x+r,y+r,outline=ACCENT,width=2)
+        s=self.current_state or State();dx,dy=s.right
+        c.create_oval(x+dx*r-4,y-dy*r-4,x+dx*r+4,y-dy*r+4,fill=ACCENT,outline="")
+        # Миниатюрный график кривой отклика.
+        gx,gy=w-38,h-13; gw,gh=30,31
+        if self.vars["exponent"].get()>=.25 and self.vars["deadzone"].get()<1:
+            c.create_line(gx,gy,gx+gw,gy-gh,fill=LINE,dash=(2,2))
+            xy=[]
+            for i in range(21):
+                xval=i/20;yval=curve(xval,0,self.vars["deadzone"].get(),self.vars["exponent"].get())[0]
+                xy.extend((gx+xval*gw,gy-yval*gh))
+            c.create_line(*xy,fill=GOLD,width=2)
+    def choose_target(self):
+        menu=tk.Menu(self.root,tearoff=0,bg=CARD,fg=FG,activebackground=FIELD,activeforeground=ACCENT)
+        groups=[("Мышь",("Mouse1","Mouse2","Mouse3")),("Буквы",tuple(chr(x) for x in range(65,91))),
+                ("Цифры",tuple(str(x) for x in range(10))),("F1–F12",tuple(f"F{x}" for x in range(1,13)))]
+        used=set(x for _,items in groups for x in items)
+        groups.append(("Другие клавиши",tuple(x for x in TARGETS if x not in used)))
+        for title,items in groups:
+            child=tk.Menu(menu,tearoff=0,bg=CARD,fg=FG,activebackground=FIELD,activeforeground=ACCENT)
+            for v in items:child.add_command(label=OUTPUT_NAMES.get(v,v),command=lambda v=v:self.edit_target.set(v))
+            menu.add_cascade(label=title,menu=child)
+        menu.tk_popup(self.pick_btn.winfo_rootx(),self.pick_btn.winfo_rooty()+self.pick_btn.winfo_height())
     def select_binding(self,key):
         if key not in self.rows:return
-        self.updating=True;self.selected=key;self.selected_label.set(key)
-        t,m=self.rows[key];self.edit_target.set(t.get());self.edit_mode.set(m.get())
-        self.tree.selection_set(key);self.tree.see(key);self.updating=False
-        self.diagram.update_state(self.current_state,key)
+        self.updating=True;self.selected=key;self.selected_label.set(DISPLAY_NAMES.get(key,key))
+        t,m=self.rows[key];self.edit_target.set(t.get());self.edit_mode.set(m.get());self.updating=False
+        self.sync_modes();self.diagram.show_state(self.current_state,key);self.diagram.draw()
+    def sync_modes(self):
+        for mode,b in self.mode_btns.items():b.configure(bg="#324744" if self.edit_mode.get()==mode else FIELD,fg=ACCENT if self.edit_mode.get()==mode else MUTED)
     def edit_changed(self,*_):
         if self.updating:return
-        t,m=self.rows[self.selected];t.set(self.edit_target.get());m.set(self.edit_mode.get());self.refresh_tree()
-    def refresh_tree(self):
-        count=0
-        for key,(t,m) in self.rows.items():
-            v=t.get().strip();count+=bool(v);self.tree.item(key,values=(key,v or "—",m.get() if v else "—"))
-        self.binding_count.set(f"{count} mapped")
-    def build_sticks(self):
-        p=self.page("sticks");p.columnconfigure(0,weight=4);p.columnconfigure(1,weight=5);p.rowconfigure(0,weight=1)
-        graph=section(p);graph.grid(row=0,column=0,sticky="nsew",padx=(0,12))
-        label(graph,"Response curve",16,FG,PANEL,True).pack(anchor="w",padx=16,pady=(16,4))
-        label(graph,"Input travel → output intensity",10,MUTED).pack(anchor="w",padx=16)
-        self.graph=tk.Canvas(graph,bg=PANEL,highlightthickness=0,height=280);self.graph.pack(fill="both",expand=True,padx=12,pady=12)
-        self.graph.bind("<Configure>",lambda _:self.draw_curve())
-        label(graph,"Green: configured   ·   Dashed: linear",9,MUTED).pack(anchor="w",padx=16,pady=(0,16))
-        settings=section(p);settings.grid(row=0,column=1,sticky="nsew")
-        label(settings,"Stick & mouse tuning",16,FG,PANEL,True).pack(anchor="w",padx=16,pady=(16,8))
-        for key,title,lo,hi in (("deadzone","Radial dead zone",0,.95),("exponent","Response exponent",.25,4),("sensitivity","Mouse speed (px/s)",20,3000),("turbo_hz","Turbo frequency (Hz)",1,20)):
-            row=tk.Frame(settings,bg=PANEL);row.pack(fill="x",padx=16,pady=12)
-            label(row,title,11).pack(side="left")
-            value=tk.StringVar(value="0");label(row,size=11,color=ACCENT,textvariable=value,bold=True).pack(side="right")
-            var=self.vars[key];var.trace_add("write",lambda *_,v=var,s=value:(s.set(f"{v.get():.2f}"),self.draw_curve()))
-            ttk.Scale(settings,from_=lo,to=hi,variable=var).pack(fill="x",padx=20)
-        for key,title in (("mouse_enabled","Right stick controls the mouse"),("invert_y","Invert vertical direction")):
-            ttk.Checkbutton(settings,text=title,variable=self.vars[key]).pack(anchor="w",padx=16,pady=(14,2))
-    def draw_curve(self):
-        if not hasattr(self,"graph"):return
-        g=self.graph;g.delete("all");w=max(g.winfo_width(),100);h=max(g.winfo_height(),100);left,top,right,bottom=30,20,w-20,h-26
-        for i in range(5):
-            x=left+(right-left)*i/4;y=bottom-(bottom-top)*i/4
-            g.create_line(x,top,x,bottom,fill=LINE);g.create_line(left,y,right,y,fill=LINE)
-            g.create_text(x,bottom+12,text=f"{i*25}%",fill=MUTED,font=(FONT,8))
-        g.create_line(left,bottom,right,top,fill=DIM,dash=(5,4),width=2)
-        dead=self.vars["deadzone"].get();exp=self.vars["exponent"].get()
-        if not 0<=dead<1 or exp<=0:return
-        xy=[]
-        for i in range(101):
-            x=i/100;y=curve(x,0,dead,exp)[0]
-            xy.extend((left+x*(right-left),bottom-y*(bottom-top)))
-        g.create_line(*xy,fill=ACCENT,width=3,smooth=True)
+        t,m=self.rows[self.selected];t.set(self.edit_target.get());m.set(self.edit_mode.get());self.sync_modes();self.refresh()
+    def refresh(self):
+        count=sum(bool(t.get().strip()) for t,m in self.rows.values());self.binding_count.set(f"{count} настроенных кнопок")
+        self.diagram.draw()
+    def build_profiles(self):
+        p=self.page("profiles");card=panel(p);card.pack(fill="both",expand=True)
+        label(card,"Профили управления",24,FG,bold=True).pack(anchor="w",padx=22,pady=(22,8))
+        label(card,"Сохраняй свои назначения и переноси их между компьютерами.",11,MUTED).pack(anchor="w",padx=22)
+        box=tk.Frame(card,bg=CARD);box.pack(fill="x",padx=22,pady=24)
+        label(box,"Текущий профиль",13,FG,CARD,True).pack(side="left",padx=15,pady=18)
+        field(box,self.name,24).pack(side="left")
+        flat(box,"Сохранить",self.save,bg=ACCENT,fg=BG).pack(side="right",padx=15)
+        for text,desc,action in (("Импорт профиля","Загрузить настройки из JSON-файла.",self.load),
+                                 ("Экспорт профиля","Сохранить отдельную копию настроек.",self.export),
+                                 ("Восстановить по умолчанию","Вернуть исходную раскладку.",self.defaults)):
+            row=tk.Frame(card,bg=CARD);row.pack(fill="x",padx=22,pady=5)
+            descbox=tk.Frame(row,bg=CARD);descbox.pack(side="left",padx=14,pady=12)
+            label(descbox,text,12,FG,CARD,True).pack(anchor="w");label(descbox,desc,10,MUTED,CARD).pack(anchor="w")
+            flat(row,text,action,bg=FIELD).pack(side="right",padx=14)
     def build_monitor(self):
-        p=self.page("monitor");card=section(p);card.pack(fill="both",expand=True)
-        label(card,"Live device telemetry",18,FG,PANEL,True).pack(anchor="w",padx=20,pady=(20,8))
-        label(card,"Connect an XInput compatible controller and select its slot.",10,MUTED).pack(anchor="w",padx=20)
-        label(card,size=14,color=ACCENT,textvariable=self.live,justify="left").pack(anchor="w",padx=20,pady=24)
+        p=self.page("monitor");card=panel(p);card.pack(fill="both",expand=True)
+        label(card,"Диагностика контроллера",24,FG,bold=True).pack(anchor="w",padx=22,pady=(22,6))
+        label(card,"Данные XInput в реальном времени",11,MUTED).pack(anchor="w",padx=22)
+        label(card,textvariable=self.live,size=13,color=ACCENT,justify="left").pack(anchor="w",padx=22,pady=18)
         self.monitor_canvas=tk.Canvas(card,bg=PANEL,highlightthickness=0);self.monitor_canvas.pack(fill="both",expand=True,padx=20,pady=16)
         self.monitor_canvas.bind("<Configure>",lambda _:self.draw_monitor())
     def draw_monitor(self):
         c=self.monitor_canvas;c.delete("all");w=c.winfo_width();h=c.winfo_height()
-        s=self.current_state or State();r=min(90,max(20,h/2-30),max(20,w/5-15))
-        for x,xy,title in ((w*.25,s.left,"LEFT STICK"),(w*.75,s.right,"RIGHT STICK")):
-            y=h/2;c.create_oval(x-r,y-r,x+r,y+r,outline=DIM,width=2);c.create_line(x-r,y,x+r,y,fill=LINE);c.create_line(x,y-r,x,y+r,fill=LINE)
+        if min(w,h)<30:return
+        s=self.current_state or State();r=min(100,max(20,h/2-30),max(20,w/5-15))
+        for x,xy,title in ((w*.25,s.left,"ЛЕВЫЙ СТИК"),(w*.75,s.right,"ПРАВЫЙ СТИК")):
+            y=h/2;c.create_oval(x-r,y-r,x+r,y+r,outline=BLUE,width=2);c.create_line(x-r,y,x+r,y,fill=LINE);c.create_line(x,y-r,x,y+r,fill=LINE)
             c.create_oval(x+xy[0]*r-5,y-xy[1]*r-5,x+xy[0]*r+5,y-xy[1]*r+5,fill=ACCENT,outline="")
             c.create_text(x,y-r-18,text=title,fill=MUTED,font=(FONT,10,"bold"))
     def populate(self):
         self.name.set(self.profile.name)
         for key,(t,m) in self.rows.items():
             b=self.profile.bindings.get(key,Binding());t.set(b.target);m.set(b.mode)
-        for key,v in self.vars.items(): v.set(getattr(self.profile,key))
-        self.refresh_tree();self.select_binding(self.selected)
+        for key,v in self.vars.items():v.set(getattr(self.profile,key))
+        self.refresh();self.select_binding(self.selected)
     def collect(self):
         return Profile(name=self.name.get(),bindings={k:Binding(t.get(),m.get()) for k,(t,m) in self.rows.items() if t.get().strip()},**{k:v.get() for k,v in self.vars.items()}).validate()
     def save(self):
-        try:self.profile=self.collect();self.profile.save(self.path);self.note.set("Profile saved. Restart mapping to apply changes.")
-        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Profile error",str(exc))
+        try:self.profile=self.collect();self.profile.save(self.path);self.note.set("Профиль сохранён. Перезапустите назначения для применения изменений.")
+        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Ошибка профиля",str(exc))
     def load(self):
-        p=filedialog.askopenfilename(filetypes=[("InputForge profile","*.json")])
+        p=filedialog.askopenfilename(filetypes=[("Профиль InputForge","*.json")])
         if not p:return
-        try:profile=Profile.load(p);self.stop();self.profile=profile;self.populate();self.note.set("Profile imported. Mapping is disabled.")
-        except (OSError,ValueError,TypeError,AttributeError) as exc:messagebox.showerror("Import error",str(exc))
+        try:profile=Profile.load(p);self.stop();self.profile=profile;self.populate();self.note.set("Профиль импортирован.")
+        except (OSError,ValueError,TypeError,AttributeError) as exc:messagebox.showerror("Ошибка импорта",str(exc))
     def export(self):
-        p=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("InputForge profile","*.json")])
+        p=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("Профиль InputForge","*.json")])
         if not p:return
-        try:self.collect().save(p);self.note.set("Profile exported.")
-        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Export error",str(exc))
+        try:self.collect().save(p);self.note.set("Профиль экспортирован.")
+        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Ошибка экспорта",str(exc))
     def defaults(self):
-        if messagebox.askyesno("Reset mappings","Replace the current editor settings with default mappings?"):
+        if messagebox.askyesno("Сброс","Восстановить исходную раскладку?"):
             self.stop();self.profile=Profile.default();self.populate()
     def toggle(self):
         if self.running:self.stop();return
         try:
             if self.engine is not None:self.engine.reset();self.engine=None
-            if self.input is None:raise OSError("Windows XInput is unavailable")
-            if self.input.read(self.device.get()) is None:raise OSError("Connect a controller and select its device slot")
+            if self.input is None or self.input.read(self.device.get()) is None:raise OSError("Подключите контроллер и выберите его слот.")
             self.profile=self.collect();self.engine=Engine(SendOutput(),self.profile);self.running=True
-            self.run_button.configure(text="■  Disable mapping");self.status.set("MAPPING ON");self.status_label.configure(fg=ACCENT)
-            self.note.set("Mapping enabled  ·  Stop to apply editor changes.")
-        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Cannot enable mapping",str(exc))
+            self.run_button.configure(text="■  Остановить");self.status.set("Активно");self.status_label.configure(fg=ACCENT)
+            self.note.set("Назначения включены. Остановите их перед изменением активной раскладки.")
+        except (OSError,ValueError,tk.TclError) as exc:messagebox.showerror("Не удалось активировать",str(exc))
     def stop(self):
-        self.running=False;self.run_button.configure(text="▶  Enable mapping");self.status.set("MAPPING OFF");self.status_label.configure(fg=MUTED)
+        self.running=False;self.run_button.configure(text="▶  Активировать");self.status.set("Не активно");self.status_label.configure(fg=MUTED)
         if self.engine:
             try:self.engine.reset()
-            except OSError as exc:self.note.set(f"Could not release all outputs: {exc}. Press affected keys manually.");return
+            except OSError as exc:self.note.set(f"Не удалось отпустить все клавиши: {exc}");return
             self.engine=None
     def tick(self):
+        if self.closed:return
         try:
             state=self.input.read(self.device.get()) if self.input else None
-            if state is None and self.running:self.stop();self.note.set("Controller disconnected — mapping stopped.")
+            if state is None and self.running:self.stop();self.note.set("Контроллер отключён — назначения остановлены.")
             elif state is not None and self.running:self.engine.tick(state)
             now=time.monotonic()
             if now-self.last_visual>=.033:
-                self.current_state=state;self.last_visual=now
-                self.device_status.set("●  Controller connected" if state else "○  No controller detected")
-                self.diagram.update_state(state,self.selected);self.draw_monitor()
-                if state:
-                    self.live.set("CONNECTED  /  SLOT "+str(self.device.get())+"\n\nButtons    "+(", ".join(sorted(state.buttons)) or "—")+f"\nLeft stick  {state.left[0]:+.2f}  {state.left[1]:+.2f}\nRight stick  {state.right[0]:+.2f}  {state.right[1]:+.2f}\nTriggers  {state.triggers[0]:.2f}  /  {state.triggers[1]:.2f}")
-                else:self.live.set("No controller connected")
+                changed=state!=self.current_state;self.current_state=state;self.last_visual=now
+                self.device_status.set("●  Контроллер подключён" if state else "○  Контроллер не подключён")
+                self.diagram.show_state(state,self.selected)
+                if changed:self.draw_radial();self.draw_monitor()
+                if state:self.live.set("ПОДКЛЮЧЁН  /  СЛОТ "+str(self.device.get()+1)+"\n\nКнопки: "+(", ".join(DISPLAY_NAMES.get(k,k) for k in sorted(state.buttons)) or "—")+f"\nЛевый стик: {state.left[0]:+.2f}  {state.left[1]:+.2f}\nПравый стик: {state.right[0]:+.2f}  {state.right[1]:+.2f}\nТриггеры: {state.triggers[0]:.2f}  /  {state.triggers[1]:.2f}")
+                else:self.live.set("Контроллер не подключён")
         except (OSError,tk.TclError) as exc:self.stop();self.note.set(str(exc))
-        finally:self.root.after(8,self.tick)
-    def close(self):self.stop();self.root.destroy()
+        finally:
+            if not self.closed:self.root.after(8,self.tick)
+    def check_update(self):
+        if self.update_busy:return
+        self.update_busy=True;self.update_btn.configure(text="Проверяем…",state="disabled")
+        self.note.set("Проверка официальных обновлений GitHub…")
+        installed=updater.installed_at(sys.executable)
+        def check():
+            try:self.events.put(("checked",updater.check(__version__,installed),installed))
+            except Exception as exc:self.events.put(("error",str(exc)))
+        threading.Thread(target=check,daemon=True).start()
+    def poll_events(self):
+        if self.closed:return
+        try:
+            while True:
+                item=self.events.get_nowait()
+                if item[0]=="checked":
+                    self.update_busy=False;self.update_btn.configure(text="↻  Обновления",state="normal")
+                    update,installed=item[1:]
+                    if update is None:self.note.set("Установлена последняя версия.");messagebox.showinfo("Обновления","У вас последняя доступная версия.")
+                    elif messagebox.askyesno("Доступно обновление",f"Новая версия: {update.tag}\nРазмер: {update.size/1024/1024:.1f} МБ.\n\nСкачивание из официального репозитория и проверка SHA-256.\nПриложение перезапустится, профили сохранятся.\n\nСкачать и установить?"):
+                        if not updater.can_apply():webbrowser.open(f"https://github.com/{updater.REPO}/releases/tag/{update.tag}")
+                        else:self.begin_download(update,installed)
+                elif item[0]=="progress":self.note.set(f"Загрузка обновления: {item[1]}%")
+                elif item[0]=="downloaded":
+                    path,sha,update,installed=item[1:]
+                    try:
+                        self.profile=self.collect();self.profile.save(self.path);self.stop()
+                        if self.engine:raise OSError("Не удалось безопасно остановить назначения.")
+                        updater.start_apply(path,sha,update,installed);self.close()
+                        return
+                    except Exception as exc:self.events.put(("error",str(exc)))
+                elif item[0]=="error":
+                    self.update_busy=False;self.update_btn.configure(text="↻  Обновления",state="normal")
+                    self.note.set("Обновление не выполнено.");messagebox.showerror("Обновление",f"Обновление не удалось. Текущая версия сохранена.\n{item[1]}")
+        except queue.Empty:pass
+        if not self.closed:self.root.after(100,self.poll_events)
+    def begin_download(self,update,installed):
+        self.update_busy=True;self.update_btn.configure(text="Загрузка…",state="disabled")
+        def download():
+            try:path,sha=updater.download(update,lambda p:self.events.put(("progress",p)));self.events.put(("downloaded",path,sha,update,installed))
+            except Exception as exc:self.events.put(("error",str(exc)))
+        threading.Thread(target=download,daemon=True).start()
+    def close(self):
+        self.stop();self.closed=True;self.root.destroy()
+
+def dark_titlebar(root):
+    if sys.platform!="win32":return
+    try:
+        import ctypes as c
+        root.update_idletasks();user=c.WinDLL("user32");user.GetParent.argtypes=[c.c_void_p];user.GetParent.restype=c.c_void_p
+        hwnd=user.GetParent(root.winfo_id());value=c.c_int(1)
+        c.WinDLL("dwmapi").DwmSetWindowAttribute(c.c_void_p(hwnd),20,c.byref(value),c.sizeof(value))
+    except Exception:pass
 
 def main():
-    smoke="--smoke-test" in sys.argv
-    root=tk.Tk();errors=[]
+    if "--apply-update" in sys.argv:
+        try:updater.apply_worker(sys.argv[sys.argv.index("--apply-update")+1])
+        except Exception as exc:
+            root=tk.Tk();root.withdraw();messagebox.showerror("Ошибка обновления",str(exc));root.destroy();raise SystemExit(1)
+        return
+    smoke="--smoke-test" in sys.argv;root=tk.Tk();errors=[]
     if smoke:root.report_callback_exception=lambda exc,value,tb:errors.append(value)
-    app=App(root)
+    app=App(root,smoke);dark_titlebar(root)
     if smoke:
-        root.update_idletasks();root.update();app.select_binding("RT");app.edit_target.set("Mouse1");app.show("sticks");root.update_idletasks()
-        assert app.collect().bindings["RT"].target=="Mouse1"
-        app.show("monitor");root.update_idletasks();app.close()
-        if errors:raise RuntimeError(f"UI callback failed: {errors[0]}") from errors[0]
+        root.update_idletasks();root.update();app.select_binding("RT");app.edit_target.set("Mouse1")
+        app.show("profiles");root.update_idletasks();assert app.collect().bindings["RT"].target=="Mouse1"
+        app.show("monitor");root.update_idletasks();app.show("mapping");root.update_idletasks()
+        if "--screenshot" in sys.argv:
+            from PIL import ImageGrab
+            root.update();x,y=root.winfo_rootx(),root.winfo_rooty()
+            try:
+                if sys.platform=="win32":
+                    import ctypes as c
+                    user=c.WinDLL("user32");user.GetParent.argtypes=[c.c_void_p];user.GetParent.restype=c.c_void_p
+                    ImageGrab.grab(window=user.GetParent(root.winfo_id())).save(sys.argv[sys.argv.index("--screenshot")+1])
+                else:ImageGrab.grab(bbox=(x,y,x+root.winfo_width(),y+root.winfo_height())).save(sys.argv[sys.argv.index("--screenshot")+1])
+            except OSError:pass
+        app.close()
+        if errors:raise RuntimeError(f"Ошибка интерфейса: {errors[0]}") from errors[0]
         return
     root.mainloop()

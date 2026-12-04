@@ -1,6 +1,6 @@
 #define AppName "InputForge"
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.0"
 #endif
 #define AppExeName "InputForge.exe"
 [Setup]
@@ -16,6 +16,8 @@ DefaultGroupName=InputForge
 DisableDirPage=no
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
+LanguageDetectionMethod=none
+UsePreviousLanguage=no
 PrivilegesRequired=lowest
 UsePreviousAppDir=yes
 ArchitecturesAllowed=x64compatible
@@ -33,8 +35,8 @@ SolidCompression=yes
 UninstallDisplayIcon={app}\{#AppExeName}
 CloseApplications=yes
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 [Files]

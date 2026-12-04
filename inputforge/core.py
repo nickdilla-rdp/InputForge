@@ -1,4 +1,4 @@
-"""Platform-independent profile and input mapping engine."""
+"""Профили и независимый от ОС движок переназначения ввода."""
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 import json
@@ -25,12 +25,12 @@ class Binding:
     mode: str = "hold"
     def validate(self):
         if not isinstance(self.target, str) or any(x not in TARGETS for x in split_targets(self.target)):
-            raise ValueError("Unsupported output key")
+            raise ValueError("Неподдерживаемая клавиша назначения")
         if self.mode not in MODES:
-            raise ValueError("Unknown binding mode")
+            raise ValueError("Неизвестный режим срабатывания")
 @dataclass
 class Profile:
-    name: str = "Default"
+    name: str = "Основной"
     bindings: dict = field(default_factory=dict)
     deadzone: float = .18
     exponent: float = 1.3
@@ -40,18 +40,18 @@ class Profile:
     invert_y: bool = False
     def validate(self):
         if not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 100:
-            raise ValueError("Profile name must contain 1–100 characters")
+            raise ValueError("Название профиля должно содержать 1–100 символов")
         for name, binding in self.bindings.items():
             if name not in BUTTONS or not isinstance(binding, Binding):
-                raise ValueError("Unknown input")
+                raise ValueError("Неизвестный вход")
             binding.validate()
         for key, lo, hi in (("deadzone", 0, .95), ("exponent", .25, 4),
                            ("sensitivity", 20, 3000), ("turbo_hz", 1, 20)):
             n = getattr(self, key)
             if isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n) or not lo <= n <= hi:
-                raise ValueError(f"Invalid {key}")
+                raise ValueError(f"Некорректное значение: {key}")
         if not isinstance(self.mouse_enabled, bool) or not isinstance(self.invert_y, bool):
-            raise ValueError("Invalid mouse setting")
+            raise ValueError("Некорректная настройка мыши")
         return self
     @classmethod
     def default(cls):
@@ -62,7 +62,7 @@ class Profile:
     @classmethod
     def from_dict(cls, data):
         if not isinstance(data, dict) or data.get("schema") != 1:
-            raise ValueError("Unsupported profile format")
+            raise ValueError("Неподдерживаемый формат профиля")
         values = {k:v for k,v in data.items() if k != "schema"}
         values["bindings"] = {k: Binding(**v) for k,v in values.get("bindings", {}).items()}
         return cls(**values).validate()
@@ -89,7 +89,7 @@ def curve(x, y, deadzone, exponent):
     gain = ((min(length,1.)-deadzone)/(1.-deadzone)) ** exponent / length
     return x*gain,y*gain
 class Engine:
-    """Output interface: key(name, down) and move(dx, dy)."""
+    """Интерфейс вывода: key(name, down) и move(dx, dy)."""
     def __init__(self, output, profile):
         self.output, self.profile = output, profile.validate()
         self.previous = set()
