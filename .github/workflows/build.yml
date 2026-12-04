@@ -1,6 +1,11 @@
 name: Сборка Windows
 on:
   push:
+    paths-ignore:
+      - ".github/workflows/audit-release.yml"
+      - ".github/workflows/build.yml"
+      - "SECURITY.md"
+      - "README.md"
   pull_request:
   workflow_dispatch:
 permissions:
@@ -114,7 +119,7 @@ jobs:
             dist/InputForge-Setup-*-x64.exe
           if-no-files-found: error
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: false # Пауза публикации до завершения проверки инцидента 0.7.3.
     needs: build
     runs-on: ubuntu-latest
     permissions:

@@ -1,0 +1,90 @@
+name: Проверка безопасности релиза 0.7.3
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pause:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Снять подозрительный релиз с публикации, не удаляя файлы
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view v0.7.3 --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets
+          gh release edit v0.7.3 --repo "$GITHUB_REPOSITORY" --draft
+          test "$(gh release view v0.7.3 --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          echo "v0.7.3 снята с публичной выдачи; исходные файлы сохранены."
+  audit:
+    needs: pause
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Состояние Microsoft Defender
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AMRunningMode,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List
+          try { Update-MpSignature -ErrorAction Stop } catch { Write-Warning "Не удалось обновить базы: $_" }
+          Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List
+      - name: Скачать точные файлы релиза и исходный артефакт (не запускать)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          New-Item -ItemType Directory -Force release,original,driver | Out-Null
+          gh release download v0.7.3 --repo $env:GITHUB_REPOSITORY --dir release --pattern "InputForge*.exe" --pattern "SHA256SUMS.txt"
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Загрузка релиза не завершена; проверьте историю обнаружений Defender." }
+          gh run download 47397506556 --repo $env:GITHUB_REPOSITORY --name InputForge-Windows-x64 --dir original
+          if ($LASTEXITCODE -ne 0) { Write-Warning "Загрузка исходного артефакта не завершена." }
+          try {
+            Invoke-WebRequest -Uri "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" -OutFile "driver/ViGEmBus.exe" -ErrorAction Stop
+          } catch { Write-Warning "Официальный драйвер не загружен: $_" }
+          Get-ChildItem release,original,driver -File | ForEach-Object {
+            try { Get-FileHash $_.FullName -Algorithm SHA256 -ErrorAction Stop } catch { Write-Warning $_ }
+          } | Format-Table -AutoSize
+          if (Test-Path release/SHA256SUMS.txt) { Get-Content release/SHA256SUMS.txt }
+          foreach ($name in @("InputForge.exe","InputForge-Setup-0.7.3-x64.exe")) {
+            if ((Test-Path "release/$name") -and (Test-Path "original/$name")) {
+              $a=(Get-FileHash "release/$name").Hash; $b=(Get-FileHash "original/$name").Hash
+              if ($a -ne $b) { throw "Хеш релиза и исходного артефакта различается: $name" }
+              Write-Host "Совпадает с исходным артефактом: $name"
+              $matches = Get-Content release/SHA256SUMS.txt | Where-Object { $_ -match "^$a  $([regex]::Escape($name))$" }
+              if (-not $matches) { throw "Не совпадает опубликованная контрольная сумма: $name" }
+            }
+          }
+          if (Test-Path driver/ViGEmBus.exe) {
+            if ((Get-FileHash driver/ViGEmBus.exe).Hash -ne "89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A") { throw "Хеш стороннего установщика не совпадает" }
+            Get-AuthenticodeSignature driver/ViGEmBus.exe | Select-Object Status,StatusMessage,SignerCertificate | Format-List
+          }
+      - name: Проверка файлов Microsoft Defender без запуска
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $status=Get-MpComputerStatus
+          if (-not $status.AntivirusEnabled) { Write-Warning "Defender Antivirus не активен на этом CI; отсутствие обнаружений нельзя считать чистым результатом."; exit 1 }
+          $scanner = Get-ChildItem "$env:ProgramData/Microsoft/Windows Defender/Platform" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName "MpCmdRun.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $scanner) { $scanner=Join-Path $env:ProgramFiles "Windows Defender/MpCmdRun.exe" }
+          if (-not (Test-Path $scanner)) { throw "Defender scanner unavailable" }
+          foreach ($folder in @("release","original","driver")) {
+            if (Test-Path $folder) {
+              foreach ($f in Get-ChildItem $folder -File -Filter "*.exe") {
+                Write-Host "Проверка: $($f.FullName)"
+                & $scanner -Scan -ScanType 3 -File $f.FullName
+                Write-Host "Код сканирования: $LASTEXITCODE; файл остался: $(Test-Path $f.FullName)"
+              }
+            }
+          }
+          Get-MpThreat | Select-Object ThreatID,ThreatName,SeverityID,CategoryID,IsActive | Format-List
+          Get-MpThreatDetection | Select-Object ThreatID,InitialDetectionTime,Resources,ActionSuccess,RemediationTime | Format-List
+          Get-ChildItem release,original,driver -File -ErrorAction SilentlyContinue | Select-Object Name,Length | Format-Table
+          Write-Host "Нулевой результат на CI не доказывает отсутствие угроз; публикация остаётся приостановлена."
