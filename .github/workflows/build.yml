@@ -30,6 +30,7 @@ jobs:
             InputForge-keypicker.png
             InputForge-menu.png
             InputForge-playstation.png
+            InputForge-playstation-small.png
             InputForge-chord.png
             InputForge-profile-action.png
           if-no-files-found: error

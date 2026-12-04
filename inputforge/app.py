@@ -178,6 +178,23 @@ class Chip(QPushButton):
     def resizeEvent(self,e):
         super().resizeEvent(e);self.fit()
 
+class GroupGrid(QWidget):
+    """Одна геометрия групп: широкие блоки в четыре столбца, узкие 2×2."""
+    def __init__(self):
+        super().__init__();self.group_layouts=[];self.wide=None
+    def add_group(self,g,widgets):
+        self.group_layouts.append((g,widgets))
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        wide=self.width()>=680
+        if wide==self.wide:return
+        self.wide=wide;cols=4 if wide else 2
+        for grid,widgets in self.group_layouts:
+            for w in widgets:grid.removeWidget(w)
+            for i,w in enumerate(widgets):grid.addWidget(w,i//cols,i%cols)
+            for i in range(4):grid.setColumnStretch(i,1 if i<cols else 0)
+        self.updateGeometry()
+
 class ChordDialog(QDialog):
     def __init__(self,host,initial=()):
         super().__init__(host);self.host=host;self.keys=set(initial);self.capturing=False;self.was_running=False
@@ -338,19 +355,19 @@ class App(QMainWindow):
         p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
         w,c=card(14);l.addWidget(w,3);self.pad_heading=label("Ваш контроллер","heading");c.addWidget(self.pad_heading)
         c.addWidget(label("Выберите кнопку на изображении или в группе.","muted",True))
-        self.diagram=Controller(self);self.diagram.setMinimumHeight(140);self.diagram.setMaximumHeight(280);c.addWidget(self.diagram,1)
+        self.diagram=Controller(self);self.diagram.setMinimumHeight(155);self.diagram.setMaximumHeight(290);c.addWidget(self.diagram,2)
         self.compact={**{f"{prefix} {d}":a for prefix in ("D-pad","Left","Right") for d,a in zip(("Up","Down","Left","Right"),"↑↓←→")},"Start":"Меню","Back":"Назад","Guide":"Guide","Touchpad":"Тачпад","Misc":"Доп.","Paddle1":"P1","Paddle2":"P2","Paddle3":"P3","Paddle4":"P4"}
-        self.chips={};body=QWidget();body.setObjectName("mappingBody");grid=QGridLayout(body);grid.setContentsMargins(0,0,0,0);grid.setSpacing(7)
+        self.chips={};body=GroupGrid();body.setObjectName("mappingBody");grid=QGridLayout(body);grid.setContentsMargins(0,0,0,0);grid.setSpacing(7)
         for idx,(title,keys) in enumerate(PAD_GROUPS):
-            box=QFrame();box.setObjectName("group");v=layout(box,6,4);v.addWidget(label(title,"eyebrow"));g=QGridLayout();g.setSpacing(4)
+            box=QFrame();box.setObjectName("group");v=layout(box,6,4);v.addWidget(label(title,"eyebrow"));g=QGridLayout();g.setSpacing(4);widgets=[]
             for i,k in enumerate(keys):
-                b=Chip(k,lambda checked=False,k=k:self.select(k));b.setIcon(self.pad_icon(k));g.addWidget(b,i//2,i%2);self.chips[k]=b
+                b=Chip(k,lambda checked=False,k=k:self.select(k));b.setIcon(self.pad_icon(k));g.addWidget(b,i//2,i%2);self.chips[k]=b;widgets.append(b)
             for i in range(len(keys),4):
-                blank=QWidget();blank.setFixedHeight(27);g.addWidget(blank,i//2,i%2)
+                blank=QWidget();blank.setFixedHeight(27);blank.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed);g.addWidget(blank,i//2,i%2);widgets.append(blank)
             for col in range(2):g.setColumnStretch(col,1)
-            v.addLayout(g);grid.addWidget(box,idx//2,idx%2)
+            v.addLayout(g);grid.addWidget(box,idx//2,idx%2);body.add_group(g,widgets)
         for col in range(2):grid.setColumnStretch(col,1)
-        mapping_scroll=scroll(body);mapping_scroll.setObjectName("mappingScroll");mapping_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);mapping_scroll.setMinimumHeight(175);c.addWidget(mapping_scroll,2)
+        mapping_scroll=scroll(body);mapping_scroll.setObjectName("mappingScroll");mapping_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);mapping_scroll.setMinimumHeight(150);c.addWidget(mapping_scroll,3)
         chords=QFrame();chords.setObjectName("group");r=layout(chords,7,7,True);self.chord_combo=Combo();self.chord_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.chord_combo.setMinimumContentsLength(10);self.chord_combo.currentIndexChanged.connect(self.choose_chord);r.addWidget(self.chord_combo,1)
         r.addWidget(button("＋ Сочетание",self.add_chord));c.addWidget(chords)
         w,outer=card(12);w.setMinimumWidth(245);w.setMaximumWidth(340);l.addWidget(w,2)
@@ -362,15 +379,14 @@ class App(QMainWindow):
         self.target_icons=QHBoxLayout();self.target_icons.setSpacing(4);e.addLayout(self.target_icons)
         self.target_caption=label("Не назначено","accent",True);e.addWidget(self.target_caption)
         e.addWidget(button("Клавиатура и мышь…",self.pick,"primary"));e.addWidget(button("Переключить профиль…",self.pick_profile))
-        e.addWidget(label("Клавиши, сочетания или смена активного профиля.","muted",True))
-        e.addSpacing(4);e.addWidget(label("Когда срабатывает","eyebrow"))
+        e.addSpacing(2);e.addWidget(label("Когда срабатывает","eyebrow"))
         self.mode=Combo()
         for k,(t,_) in MODES.items():self.mode.addItem(t,k)
         self.mode.currentIndexChanged.connect(self.edit);e.addWidget(self.mode)
         self.mode_desc=label("","muted",True);e.addWidget(self.mode_desc)
         self.delay=QSpinBox();self.delay.setRange(100,1500);self.delay.setSuffix(" мс");self.delay.setSingleStep(50);self.delay.valueChanged.connect(self.edit);e.addWidget(self.delay)
-        self.valid=label("","accent",True);e.addWidget(self.valid);e.addStretch()
-        e.addWidget(button("Очистить назначение",lambda:self.set_target("")))
+        self.valid=label("","accent",True);self.valid.setVisible(False);e.addWidget(self.valid);e.addStretch()
+        outer.addWidget(button("Очистить назначение",lambda:self.set_target("")))
     def choose_chord(self,i):
         key=self.chord_combo.itemData(i)
         if key and not self.syncing:self.select(key)
@@ -436,7 +452,7 @@ class App(QMainWindow):
         if self.syncing:return
         self.sync_editor();b=Binding(self.target_value,self.mode.currentData(),self.delay.value(),self.profile_action)
         try:b.validate()
-        except ValueError as exc:self.valid.setText(str(exc));return
+        except ValueError as exc:self.valid.setText(str(exc));self.valid.setVisible(True);return
         previous=self.binding(self.selected)
         if b.target or b.profile_id:self.profile.bindings[self.selected]=b
         else:self.profile.bindings.pop(self.selected,None)
@@ -455,7 +471,7 @@ class App(QMainWindow):
             b.caption(f"{self.pad_compact(k)} · {short if binding.target or binding.profile_id else '—'}");b.setChecked(k in source_buttons(self.selected))
             b.setToolTip(f"{self.pad_name(k)} → {t}");b.setIcon(self.pad_icon(k))
         self.refresh_chords();self.diagram.update()
-        binding=self.binding(self.selected);self.valid.setText("Назначено: "+self.action_name(binding) if binding.target or binding.profile_id else "Кнопка не назначена")
+        self.valid.setVisible(False)
     def changed(self):
         self.dirty=True
         if self.running:self.note.setText("Изменения не применены к активной раскладке. Остановите и активируйте снова.")
@@ -778,7 +794,10 @@ def main():
                     win.slot_changed();assert win.family=="ps";assert "A" in win.input.read(key).buttons
                     win.tick();win.select("A");app.processEvents()
                     if "--screenshot" in sys.argv:
+                        assert win.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-playstation-small.png")))
+                        old_size=win.size();win.resize(1360,840);app.processEvents()
                         assert win.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-playstation.png")))
+                        win.resize(old_size);app.processEvents()
                     dialog=Calibration(win,ps,Combo);dialog.show();app.processEvents();assert dialog.layout_value().buttons["A"]==1
                     dialog.close();shiboken6.delete(dialog);app.processEvents()
                     # Запись сочетания физическими кнопками тестового геймпада.
