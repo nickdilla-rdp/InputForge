@@ -34,6 +34,13 @@ class Library:
             if old is None or old==Profile.default():self.active=MAIN_ID
             self.builtin_version=1
             self.flush()
+        if self.builtin_version<2:
+            # Исправляем перенесённую из экспорта инверсию только у встроенного режима.
+            # Остальные настройки, копии и удалённые профили не трогаем.
+            if MAIN_ID in self.items and self.items[MAIN_ID].output_mode=="keyboard":
+                self.items[MAIN_ID].invert_y=False
+            self.builtin_version=2
+            self.flush()
     def flush(self):
         for key, profile in self.items.items():
             profile.save(self.directory / "profiles" / (key + ".json"))

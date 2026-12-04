@@ -1,7 +1,7 @@
 import ctypes as c
 import unittest
 from inputforge.core import Profile,Binding,State,chord_key
-from inputforge.virtual import VirtualEngine,VirtualDevice,xbox_report,ds4_report,SUCCESS,XUSBReport,DS4Report
+from inputforge.virtual import DriverError,check_driver,VirtualEngine,VirtualDevice,xbox_report,ds4_report,SUCCESS,XUSBReport,DS4Report
 from inputforge.keyboard_input import keyboard_state,RawMouse,RawHeader
 
 class FakeDevice:
@@ -83,3 +83,13 @@ class VirtualTests(unittest.TestCase):
         e.tick(State(frozenset(("A",)),right=(0,1)),.1)
         self.assertEqual(d.states[-1].buttons,frozenset(("A",)))
         self.assertEqual(d.states[-1].right,(0,1))
+
+    def test_driver_probe_does_not_create_controller(self):
+        f=FakeClient();check_driver(f)
+        self.assertEqual([n for n,_ in f.calls],["vigem_alloc","vigem_connect","vigem_disconnect","vigem_free"])
+        for code,expected in ((0xE0000001,"не обнаружен"),(0xE0000008,"несовместима"),(0xE0000009,"доступ")):
+            f=FakeClient(connect=code)
+            with self.assertRaises(DriverError) as err:check_driver(f)
+            self.assertEqual(err.exception.code,code)
+            self.assertIn(expected,str(err.exception))
+            self.assertEqual([n for n,_ in f.calls],["vigem_alloc","vigem_connect","vigem_free"])

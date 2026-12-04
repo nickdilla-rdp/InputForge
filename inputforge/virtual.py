@@ -13,6 +13,18 @@ from .windows import MASKS
 
 SUCCESS=0x20000000
 DRIVER_URL="https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0"
+DRIVER_INSTALLER="https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe"
+
+class DriverError(OSError):
+    def __init__(self,code):
+        self.code=code
+        messages={
+            0xE0000001:"ViGEmBus не обнаружен. Установите официальный драйвер и повторите попытку.",
+            0xE0000008:"Версия ViGEmBus несовместима. Проверьте установленную версию драйвера.",
+            0xE0000009:"Не удалось получить доступ к ViGEmBus. Проверьте состояние драйвера и перезагрузите Windows.",
+        }
+        super().__init__(messages.get(code,"Не удалось подключиться к виртуальному драйверу.")+f" (0x{code:08X})")
+
 DIGITAL=tuple(k for k in VIRTUAL_BUTTONS if k not in ("LT","RT") and not k.startswith(("Left ","Right ")))
 XBOX_MASK={name:mask for mask,name in MASKS.items()}|{"Guide":0x0400}
 DS4_MASK={"X":1<<4,"A":1<<5,"B":1<<6,"Y":1<<7,"LB":1<<8,"RB":1<<9,"LT":1<<10,"RT":1<<11,"Back":1<<12,"Start":1<<13,"LS":1<<14,"RS":1<<15}
@@ -77,6 +89,18 @@ def load_client():
             unregister.argtypes=[c.c_void_p];unregister.restype=None
     return lib
 
+def check_driver(lib=None):
+    """Проверка реального подключения к шине без создания виртуального геймпада."""
+    lib=lib or load_client()
+    client=lib.vigem_alloc()
+    if not client:raise OSError("Не удалось создать клиент виртуального контроллера")
+    try:
+        code=lib.vigem_connect(client)
+        if code!=SUCCESS:raise DriverError(code)
+        lib.vigem_disconnect(client)
+    finally:lib.vigem_free(client)
+
+
 class VirtualDevice:
     def __init__(self,kind,lib=None):
         if kind not in ("xbox","ds4"):raise ValueError("Тип виртуального контроллера")
@@ -85,7 +109,7 @@ class VirtualDevice:
             self.client=self.lib.vigem_alloc()
             if not self.client:raise OSError("Не удалось создать клиент виртуального контроллера")
             code=self.lib.vigem_connect(self.client)
-            if code!=SUCCESS:raise OSError(f"Виртуальный драйвер недоступен (0x{code:08X}). Установите совместимый ViGEmBus отдельно или выберите клавиатуру и мышь.")
+            if code!=SUCCESS:raise DriverError(code)
             self.connected=True
             self.target=(self.lib.vigem_target_x360_alloc if kind=="xbox" else self.lib.vigem_target_ds4_alloc)()
             if not self.target:raise OSError("Не удалось создать виртуальный контроллер")

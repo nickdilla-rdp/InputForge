@@ -9,7 +9,7 @@ MAIN_ID="1f000000000040008000000000000001"
 GAME_ID="1f000000000040008000000000000002"
 
 def builtins():
-    main=Profile(name="Основной · Windows", mouse_enabled=True,invert_y=True,
+    main=Profile(name="Основной · Windows", mouse_enabled=True,invert_y=False,
         left_gain=(29394/32767,28844/32767),
         right_curve=[[0,0],[8192/32767,8195/32767],[18000/32767,26000/32767],[1,1]],
         bindings={key:Binding(target) for key,target in {
@@ -23,8 +23,8 @@ def builtins():
     main.bindings.update({"B":Binding("Alt+Tab","turbo",repeat_interval_ms=10000,hold_modifiers=True),"Y":Binding("Ctrl+Win+O",double_target="Shift+Alt"),
                           "LT":Binding("WheelDown","turbo"),"RT":Binding("WheelUp","turbo"),
                           "Touchpad":Binding(profile_id=GAME_ID)})
-    # В исходной раскладке RightStickUp = mouse down, RightStickDown = mouse up.
-    # Поэтому сохранена инверсия вертикали. Игровые оси передаём аналогово.
+    # Вертикаль мыши соответствует физическому направлению стика.
+    # Игровые оси передаём аналогово.
     game=Profile(name="Игровой · Xbox 360",output_mode="xbox",mouse_enabled=False,
                  virtual_bindings={"Touchpad":Binding(profile_id=MAIN_ID)})
     return {MAIN_ID:main.validate(),GAME_ID:game.validate()}

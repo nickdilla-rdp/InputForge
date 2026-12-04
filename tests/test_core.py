@@ -179,3 +179,13 @@ class LayerAndDoubleTests(unittest.TestCase):
         self.assertEqual(out.events,[("Alt",True),("Tab",True),("Tab",False)])
         e.tick(state,10);e.tick(State(),10.1)
         self.assertEqual(out.events[-3:],[("Tab",True),("Tab",False),("Alt",False)])
+
+    def test_builtin_mouse_directions(self):
+        from inputforge.presets import builtins,MAIN_ID
+        for stick,sign,index in (((1,0),1,0),((-1,0),-1,0),((0,1),-1,1),((0,-1),1,1)):
+            out=Output();e=Engine(out,builtins()[MAIN_ID])
+            e.tick(State(),0);e.tick(State(right=stick),.02)
+            moves=[v for v in out.events if isinstance(v[0],int)]
+            self.assertTrue(moves)
+            self.assertGreater(moves[-1][index]*sign,0)
+            self.assertEqual(moves[-1][1-index],0)

@@ -23,7 +23,7 @@ from .windows import SendOutput, foreground_exe
 from .controllers import Controllers, Device
 from .calibration import Calibration
 from .padart import PS_POS
-from .virtual import VirtualDevice, VirtualEngine, virtual_binding, load_client, DRIVER_URL
+from .virtual import VirtualDevice, VirtualEngine, virtual_binding, load_client, DRIVER_URL, DRIVER_INSTALLER, DriverError, check_driver
 from .keyboard_input import KeyboardSource
 from .sequences import SequenceDialog
 from .multi import MultiEngine
@@ -363,7 +363,8 @@ class App(QMainWindow):
         self.profile_combo=Combo();self.profile_combo.setMinimumWidth(115);self.profile_combo.currentIndexChanged.connect(self.switch_profile);bl.addWidget(self.profile_combo,1)
         bl.addWidget(label("Устройство","eyebrow"));self.slot=Combo();self.slot.addItem("Нет контроллеров",None);self.slot.setMinimumWidth(145);self.slot.setMaximumWidth(300);self.slot.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.slot.setMinimumContentsLength(14);self.slot.currentIndexChanged.connect(self.slot_changed);bl.addWidget(self.slot,1)
         self.connection=label("Не подключён","muted");bl.addWidget(self.connection);m.addWidget(bar)
-        m.addWidget(self.pages,1);self.note=label(self.load_error or "Подключите геймпад или настройте профиль заранее.","muted",True);m.addWidget(self.note)
+        m.addWidget(self.pages,1);self.note=label(self.load_error or "Подключите геймпад или настройте профиль заранее.","muted",True);footer=row(8);footer.addWidget(self.note,1)
+        self.driver_help=button("Установить ViGEmBus…",self.show_driver);self.driver_help.hide();footer.addWidget(self.driver_help);m.addLayout(footer)
         self.build_mapping();self.build_sticks();self.build_profiles();self.build_monitor();self.build_settings()
         self.refresh_profiles();self.populate();self.show_page(0);self.refresh_devices()
         self.wake_message=startup.wake_message();self.native_filter=NativeInputFilter(self);QApplication.instance().installNativeEventFilter(self.native_filter)
@@ -554,10 +555,31 @@ class App(QMainWindow):
             if self.mode.currentData() not in ("hold","long","double"):self.mode.setCurrentIndex(self.mode.findData("hold"))
             self.syncing=False;self.render_target();self.edit()
         dialog.deleteLater()
-    def show_driver(self):
-        if QMessageBox.question(self,"Необязательный виртуальный драйвер",
-            "ViGEmBus — архивированный сторонний драйвер, разработчик прекратил поддержку. InputForge не устанавливает его автоматически. Обычные назначения работают без него. Открыть официальный последний релиз без автообновлятора?")==QMessageBox.StandardButton.Yes:
-            webbrowser.open(DRIVER_URL)
+    def refresh_driver(self,*_):
+        try:check_driver()
+        except (OSError,AttributeError) as exc:
+            self.driver_status.setText(str(exc))
+            return False
+        self.driver_status.setText("● ViGEmBus доступен. Можно включать виртуальный Xbox 360 или DualShock 4.")
+        self.driver_help.hide()
+        return True
+
+    def driver_failure(self,exc):
+        if isinstance(exc,DriverError):
+            self.driver_status.setText(str(exc))
+            self.driver_help.show()
+
+    def show_driver(self,*_):
+        dialog=QDialog(self);dialog.setWindowTitle("Виртуальный геймпад · ViGEmBus");dialog.setMinimumWidth(430);l=layout(dialog,20,12)
+        l.addWidget(label("Драйвер виртуального Xbox / DualShock","heading",True))
+        status=label("","accent",True);l.addWidget(status)
+        l.addWidget(label("Для игрового профиля нужен ViGEmBus 1.22.0. Это архивированный сторонний драйвер без дальнейшей поддержки. Установщик открывается с официального GitHub; установка производится вручную с подтверждением Windows. После установки нажмите «Проверить» и повторите переключение профиля. При необходимости перезагрузите Windows. Основной профиль работает без драйвера.","muted",True))
+        def refresh(*_):
+            self.refresh_driver();status.setText(self.driver_status.text())
+        l.addWidget(button("Скачать официальный установщик 1.22.0",lambda:webbrowser.open(DRIVER_INSTALLER),"primary"))
+        l.addWidget(button("Открыть страницу оригинального релиза",lambda:webbrowser.open(DRIVER_URL)))
+        r=row();r.addWidget(button("Проверить",refresh));r.addWidget(button("Закрыть",dialog.accept));l.addLayout(r)
+        refresh();dialog.exec();dialog.deleteLater()
 
     def pick_profile(self):
         dialog=QDialog(self);dialog.setWindowTitle("Переключение профиля");dialog.setMinimumWidth(380);l=layout(dialog,18,12)
@@ -723,13 +745,14 @@ class App(QMainWindow):
             # Отказ виртуального драйвера не должен лишать пользователя прежнего режима.
             try:
                 self.engine=self.make_engine(old_profile,wait_neutral=True,output_device=None if closed else previous.output)
-                self.note.setText("Не удалось переключить профиль. Прежний режим сохранён: "+str(exc))
+                self.note.setText("Не удалось переключить профиль. Прежний режим сохранён: "+str(exc));self.driver_failure(exc)
             except (OSError,ValueError):self.stop();self.note.setText(str(exc))
             return
         self.library.active=target;self.profile=new_profile;self.selected="A"
         self.refresh_profiles();self.populate()
         if not self.save():self.stop();return
         self.slot.setEnabled(self.profile.output_mode=="keyboard");self.feedback_color=None
+        if new_profile.output_mode!="keyboard":self.driver_help.hide()
         self.note.setText("Активный профиль: "+self.profile.name+" · раскладка работает.")
     def populate(self):
         self.edit_layer=None;self.refresh_layers();self.select(self.selected);self.syncing=True
@@ -853,6 +876,9 @@ class App(QMainWindow):
         self.activate_at_login.toggled.connect(self.save_settings);self.close_to_tray.toggled.connect(self.save_settings)
         self.activate_at_login.setEnabled(self.launch_at_login.isChecked());c.addWidget(self.activate_at_login);c.addWidget(self.close_to_tray)
         c.addWidget(label("Автозапуск ждёт подключения контроллера. Кнопка «Выход» в трее полностью останавливает программу.","muted",True))
+        c.addSpacing(10);c.addWidget(label("Виртуальный геймпад · ViGEmBus","heading"))
+        self.driver_status=label("Нажмите «Проверить драйвер», чтобы проверить доступность виртуального выхода.","muted",True);c.addWidget(self.driver_status)
+        drow=row();drow.addWidget(button("Проверить драйвер",self.refresh_driver));drow.addWidget(button("Установка драйвера…",self.show_driver));c.addLayout(drow)
         c.addSpacing(10);c.addWidget(label("Исходный контроллер · экспериментально","heading"))
         self.hiding_info=label("","muted",True);c.addWidget(self.hiding_info);self.refresh_hiding()
         hrow=row();hrow.addWidget(button("Скрыть физический геймпад…",self.configure_hiding));hrow.addWidget(button("Восстановить устройства",self.restore_hiding));c.addLayout(hrow)
@@ -1075,12 +1101,15 @@ class App(QMainWindow):
                 raise OSError("Правый стик сильно отклонён. Отпустите его или проверьте соответствие осей в «Диагностике».")
             self.engine=self.make_multi() if self.slot.currentData()=="multi" else self.make_engine(self.profile,wait_neutral=True);self.running=True;self.run_btn.setText("Остановить");self.slot.setEnabled(self.profile.output_mode=="keyboard" and not isinstance(self.engine,MultiEngine))
             self.feedback_color=None
+            if self.profile.output_mode!="keyboard":self.driver_help.hide()
             if self.profile.led_color and not isinstance(self.engine,MultiEngine):self.send_feedback(led=tuple(self.profile.led_color))
             self.note.setText("Раскладка активна. "+("Ctrl+Alt+F8 — остановка из любого окна." if self.hotkey else "F8 или Esc в окне программы останавливают ввод."))
             return True
         except Exception as exc:
-            self.note.setText(str(exc))
-            if not silent:QMessageBox.information(self,"Не удалось активировать",str(exc))
+            self.note.setText(str(exc));self.driver_failure(exc)
+            if not silent:
+                if isinstance(exc,DriverError):self.show_driver()
+                else:QMessageBox.information(self,"Не удалось активировать",str(exc))
             return False
     def stop(self,*_,keep_resume=False):
         if not keep_resume:self.auto_resume=False
@@ -1248,6 +1277,15 @@ def main():
                 from .presets import MAIN_ID,GAME_ID
                 assert win.library.active==MAIN_ID and win.library.items[GAME_ID].output_mode=="xbox"
                 assert win.library.items[MAIN_ID].bindings["Y"].double_target=="Shift+Alt"
+                assert not win.profile.invert_y
+                from unittest.mock import patch
+                with patch(__name__+".check_driver",side_effect=DriverError(0xE0000001)):
+                    assert not win.refresh_driver()
+                    win.driver_failure(DriverError(0xE0000001))
+                    assert not win.driver_help.isHidden()
+                    assert "не обнаружен" in win.driver_status.text()
+                with patch(__name__+".check_driver"):
+                    assert win.refresh_driver() and win.driver_help.isHidden()
                 assert win.library.items[GAME_ID].virtual_bindings["Touchpad"].profile_id==MAIN_ID
                 assert win.close_to_tray.isChecked()
                 if sys.platform=="win32":
