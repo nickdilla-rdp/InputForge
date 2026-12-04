@@ -170,29 +170,36 @@ class Chip(QPushButton):
     def __init__(self, text, action):
         super().__init__(text);self.full_text=text;self.setObjectName("chip");self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor);self.clicked.connect(action)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed);self.setFixedHeight(27);self.setIconSize(QSize(23,17))
+        self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed);self.setFixedHeight(27);self.setMinimumWidth(42);self.setIconSize(QSize(23,17))
     def caption(self,text):
         self.full_text=text;self.fit()
     def fit(self):
-        self.setText(self.fontMetrics().elidedText(self.full_text,Qt.TextElideMode.ElideRight,max(12,self.width()-42)))
+        # На узкой кнопке пиктограмма уже идентифицирует вход, поэтому
+        # оставляем место именно для назначенного действия, а не для дубля.
+        text=self.full_text
+        available=max(0,self.width()-38)
+        if " · " in text and self.fontMetrics().horizontalAdvance(text)>available:
+            _,text=text.split(" · ",1)
+        self.setText(self.fontMetrics().elidedText(text,Qt.TextElideMode.ElideRight,available) if available>=10 else "")
+
     def resizeEvent(self,e):
         super().resizeEvent(e);self.fit()
 
-class GroupGrid(QWidget):
-    """Одна геометрия групп: широкие блоки в четыре столбца, узкие 2×2."""
+class ResponsiveGroup(QFrame):
+    """Перестраиваем только по фактической ширине конкретной карточки."""
     def __init__(self):
-        super().__init__();self.group_layouts=[];self.wide=None
-    def add_group(self,g,widgets):
-        self.group_layouts.append((g,widgets))
+        super().__init__();self.setObjectName("group");self.grid=None;self.widgets=[];self.wide=None
+    def setup_grid(self,grid,widgets):
+        self.grid=grid;self.widgets=widgets
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        wide=self.width()>=680
+        if self.grid is None:return
+        wide=event.size().width()>=346
         if wide==self.wide:return
         self.wide=wide;cols=4 if wide else 2
-        for grid,widgets in self.group_layouts:
-            for w in widgets:grid.removeWidget(w)
-            for i,w in enumerate(widgets):grid.addWidget(w,i//cols,i%cols)
-            for i in range(4):grid.setColumnStretch(i,1 if i<cols else 0)
+        for w in self.widgets:self.grid.removeWidget(w)
+        for i,w in enumerate(self.widgets):self.grid.addWidget(w,i//cols,i%cols)
+        for i in range(4):self.grid.setColumnStretch(i,1 if i<cols else 0)
         self.updateGeometry()
 
 class ChordDialog(QDialog):
@@ -357,15 +364,15 @@ class App(QMainWindow):
         c.addWidget(label("Выберите кнопку на изображении или в группе.","muted",True))
         self.diagram=Controller(self);self.diagram.setMinimumHeight(155);self.diagram.setMaximumHeight(290);c.addWidget(self.diagram,2)
         self.compact={**{f"{prefix} {d}":a for prefix in ("D-pad","Left","Right") for d,a in zip(("Up","Down","Left","Right"),"↑↓←→")},"Start":"Меню","Back":"Назад","Guide":"Guide","Touchpad":"Тачпад","Misc":"Доп.","Paddle1":"P1","Paddle2":"P2","Paddle3":"P3","Paddle4":"P4"}
-        self.chips={};body=GroupGrid();body.setObjectName("mappingBody");grid=QGridLayout(body);grid.setContentsMargins(0,0,0,0);grid.setSpacing(7)
+        self.chips={};body=QWidget();body.setObjectName("mappingBody");grid=QGridLayout(body);grid.setContentsMargins(0,0,0,0);grid.setSpacing(7)
         for idx,(title,keys) in enumerate(PAD_GROUPS):
-            box=QFrame();box.setObjectName("group");v=layout(box,6,4);v.addWidget(label(title,"eyebrow"));g=QGridLayout();g.setSpacing(4);widgets=[]
+            box=ResponsiveGroup();v=layout(box,6,4);v.addWidget(label(title,"eyebrow"));g=QGridLayout();g.setSpacing(4);widgets=[]
             for i,k in enumerate(keys):
                 b=Chip(k,lambda checked=False,k=k:self.select(k));b.setIcon(self.pad_icon(k));g.addWidget(b,i//2,i%2);self.chips[k]=b;widgets.append(b)
             for i in range(len(keys),4):
                 blank=QWidget();blank.setFixedHeight(27);blank.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed);g.addWidget(blank,i//2,i%2);widgets.append(blank)
             for col in range(2):g.setColumnStretch(col,1)
-            v.addLayout(g);grid.addWidget(box,idx//2,idx%2);body.add_group(g,widgets)
+            v.addLayout(g);grid.addWidget(box,idx//2,idx%2);box.setup_grid(g,widgets)
         for col in range(2):grid.setColumnStretch(col,1)
         mapping_scroll=scroll(body);mapping_scroll.setObjectName("mappingScroll");mapping_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);mapping_scroll.setMinimumHeight(150);c.addWidget(mapping_scroll,3)
         chords=QFrame();chords.setObjectName("group");r=layout(chords,7,7,True);self.chord_combo=Combo();self.chord_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.chord_combo.setMinimumContentsLength(10);self.chord_combo.currentIndexChanged.connect(self.choose_chord);r.addWidget(self.chord_combo,1)
@@ -469,7 +476,7 @@ class App(QMainWindow):
         for k,b in self.chips.items():
             binding=self.binding(k);t=self.action_name(binding);short=t if len(t)<9 else t[:7]+"…"
             b.caption(f"{self.pad_compact(k)} · {short if binding.target or binding.profile_id else '—'}");b.setChecked(k in source_buttons(self.selected))
-            b.setToolTip(f"{self.pad_name(k)} → {t}");b.setIcon(self.pad_icon(k))
+            b.setToolTip(f"{self.pad_name(k)} → {t}");b.setAccessibleName(f"{self.pad_name(k)}: {t}");b.setIcon(self.pad_icon(k))
         self.refresh_chords();self.diagram.update()
         self.valid.setVisible(False)
     def changed(self):
