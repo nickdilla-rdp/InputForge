@@ -10,6 +10,7 @@ import time
 from inputforge import __version__, updater
 
 def run():
+    if hasattr(sys.stdout,"reconfigure"):sys.stdout.reconfigure(encoding="utf-8")
     if os.environ.get("GITHUB_ACTIONS")!="true" or sys.platform!="win32":
         raise RuntimeError("Интеграционная проверка предназначена только для Windows CI.")
     releases=json.loads(updater.fetch_small(updater.RELEASES,3*1024*1024))
@@ -28,8 +29,8 @@ def run():
     new_file,new_sha=updater.download(new)
     new_exe=updater.select_update(releases,old.tag,False)
     expected=updater.checksum_for(updater.fetch_small(new_exe.checksums_url,64*1024),"InputForge.exe")
-    with tempfile.TemporaryDirectory(prefix="InputForge-ci-") as tmp:
-        base=Path(tmp);target=base/"Проверка обновления";exe=target/"InputForge.exe"
+    with tempfile.TemporaryDirectory(prefix="InputForge-ci-",ignore_cleanup_errors=True) as tmp:
+        base=Path(tmp).resolve();target=base/"Проверка обновления";exe=target/"InputForge.exe"
         env={**os.environ,"LOCALAPPDATA":str(base/"appdata")}
         profile=Path(env["LOCALAPPDATA"])/"InputForge"/"profile.json"
         from inputforge.core import Profile
@@ -50,7 +51,7 @@ def run():
             print(f"Успешное обновление {old.tag} → {new.tag} в выбранной папке, профиль сохранён.")
         finally:
             # Останавливаем только приложение этой тестовой установки на изолированном CI.
-            ps="$p=$env:IF_UPDATE_EXE; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $p } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            ps="$p=$env:IF_UPDATE_EXE; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $p -or ($_.Name -eq 'InputForge.exe' -and $_.CommandLine -like ('*'+$p+'*')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
             for _ in range(3):
                 subprocess.run(["powershell.exe","-NoProfile","-Command",ps],env={**env,"IF_UPDATE_EXE":str(exe)},check=False)
                 time.sleep(1)
