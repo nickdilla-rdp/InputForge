@@ -83,6 +83,15 @@ def row(spacing=10):
 def scroll(widget):
     area=QScrollArea();area.setWidgetResizable(True);area.setWidget(widget);return area
 
+class Combo(QComboBox):
+    """Видимый индикатор выпадающего списка на всех DPI."""
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(MUTED),1.5,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap,Qt.PenJoinStyle.RoundJoin))
+        x=self.width()-14;y=self.height()/2
+        p.drawLine(QPointF(x-4,y-2),QPointF(x,y+2));p.drawLine(QPointF(x,y+2),QPointF(x+4,y-2));p.end()
+
 class Controller(QWidget):
     """Фоторендер и сглаженные интерактивные точки, без пересекающихся выносок."""
     POS={"LT":(.22,.035),"LB":(.22,.095),"RT":(.78,.035),"RB":(.78,.095),"LS":(.231,.309),
@@ -165,8 +174,8 @@ class App(QMainWindow):
         self.save_btn=button("Сохранить",self.save);top.addWidget(self.save_btn)
         self.run_btn=button("Активировать",self.toggle,"primary");top.addWidget(self.run_btn);m.addLayout(top)
         bar=QFrame();bar.setObjectName("soft");bl=layout(bar,10,10,True);bl.addWidget(label("Профиль","eyebrow"))
-        self.profile_combo=QComboBox();self.profile_combo.setMinimumWidth(115);self.profile_combo.currentIndexChanged.connect(self.switch_profile);bl.addWidget(self.profile_combo,1)
-        bl.addWidget(label("Устройство","eyebrow"));self.slot=QComboBox();self.slot.addItems([f"XInput · {i+1}" for i in range(4)]);self.slot.currentIndexChanged.connect(self.slot_changed);bl.addWidget(self.slot)
+        self.profile_combo=Combo();self.profile_combo.setMinimumWidth(115);self.profile_combo.currentIndexChanged.connect(self.switch_profile);bl.addWidget(self.profile_combo,1)
+        bl.addWidget(label("Устройство","eyebrow"));self.slot=Combo();self.slot.addItems([f"XInput · {i+1}" for i in range(4)]);self.slot.currentIndexChanged.connect(self.slot_changed);bl.addWidget(self.slot)
         self.connection=label("Не подключён","muted");bl.addWidget(self.connection);m.addWidget(bar)
         m.addWidget(self.pages,1);self.note=label(self.load_error or "Подключите геймпад или настройте профиль заранее.","muted",True);m.addWidget(self.note)
         self.build_mapping();self.build_sticks();self.build_profiles();self.build_monitor();self.build_settings()
@@ -193,13 +202,13 @@ class App(QMainWindow):
         w,e=card(16);w.setMinimumWidth(245);w.setMaximumWidth(330);l.addWidget(w,2)
         e.addWidget(label("Назначение","eyebrow"));self.selected_title=label("A","title",True);e.addWidget(self.selected_title)
         e.addWidget(label("Что должна делать кнопка?","heading",True))
-        self.target=QComboBox();self.target.setEditable(True);self.target.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.target=Combo();self.target.setEditable(True);self.target.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.target.setMinimumWidth(0);self.target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon);self.target.setMinimumContentsLength(12);self.target.addItems([""]+list(TARGETS));self.target.setCurrentText("");self.target.lineEdit().setPlaceholderText("Клавиша или сочетание")
         self.target.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive);self.target.currentTextChanged.connect(self.edit);e.addWidget(self.target)
         e.addWidget(label("Например: Space, Mouse1, Ctrl+R. ЛКМ — Mouse1, ПКМ — Mouse2.","muted",True))
         e.addWidget(button("Записать клавиши…",self.capture))
         e.addSpacing(4);e.addWidget(label("Когда срабатывает","eyebrow"))
-        self.mode=QComboBox()
+        self.mode=Combo()
         for k,(t,_) in MODES.items():self.mode.addItem(t,k)
         self.mode.currentIndexChanged.connect(self.edit);e.addWidget(self.mode)
         self.mode_desc=label("","muted",True);e.addWidget(self.mode_desc)
@@ -448,15 +457,36 @@ def main():
         return
     app=QApplication(sys.argv);app.setStyle("Fusion");app.setStyleSheet(CSS)
     if diagnostics:logfile.write("QApplication создано\n")
-    smoke="--smoke-test" in sys.argv;win=App(smoke);win.show();app.processEvents()
+    import gc
+    import shiboken6
+    smoke="--smoke-test" in sys.argv;win=App(smoke);win.show()
     if diagnostics:logfile.write("Окно открыто\n")
+    errors=[]
     if smoke:
-        win.select("RT");win.target.setCurrentText("Mouse1");assert win.binding("RT").target=="Mouse1"
-        for page in range(1,5):win.show_page(page);app.processEvents()
-        win.show_page(0);win.select("A");app.processEvents()
-        if "--screenshot" in sys.argv:
-            assert win.grab().save(sys.argv[sys.argv.index("--screenshot")+1])
-        win.close();app.processEvents()
-        if diagnostics:logfile.write("Проверка завершена\n")
-        return
-    sys.exit(app.exec())
+        def exercise():
+            try:
+                win.select("RT");win.target.setCurrentText("Mouse1");assert win.binding("RT").target=="Mouse1"
+                for page in range(1,5):win.show_page(page);app.processEvents()
+                win.show_page(0);win.select("A");app.processEvents()
+                if "--screenshot" in sys.argv:
+                    assert win.grab().save(sys.argv[sys.argv.index("--screenshot")+1])
+                assert not win.diagram.pix.isNull(),"Изображение контроллера не загрузилось"
+                if diagnostics:logfile.write("Проверка завершена\n")
+            except Exception as exc:
+                errors.append(str(exc))
+            finally:
+                win.close();app.quit()
+        QTimer.singleShot(50,exercise)
+    code=app.exec()
+    # Уничтожаем виджеты и их Python-замыкания до финализации интерпретатора.
+    win.timer.stop();win.event_timer.stop()
+    shiboken6.delete(win);del win;gc.collect()
+    if diagnostics:
+        qInstallMessageHandler(None)
+        logfile.write("Виджеты уничтожены\n")
+    app.processEvents()
+    shiboken6.delete(app);del app;gc.collect()
+    if diagnostics:
+        logfile.write("Qt завершено\n");faulthandler.disable();logfile.close()
+    if errors:raise RuntimeError(errors[0])
+    if code:raise SystemExit(code)
