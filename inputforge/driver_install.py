@@ -18,9 +18,6 @@ SERVICE=r"SYSTEM\CurrentControlSet\Services\ViGEmBus"
 OWNER=r"Software\InputForge\Driver"
 OWNER_VALUE="ManagedViGEmBus"
 
-def bundled_path():
-    return Path(sys.executable).resolve().parent/"drivers"/INSTALLER
-
 def installed_product():
     """Проверяем точный продукт среди системных пакетов MSI."""
     if sys.platform!="win32":return False
@@ -113,7 +110,7 @@ def verify_digest(file):
 
 def verify_and_install(path):
     path=Path(path)
-    if not path.is_file():raise OSError("Встроенный установщик драйвера не найден. Используйте полный установщик InputForge.")
+    if not path.is_file():raise OSError("Оригинальный установщик ViGEmBus не найден.")
     # Держим файл открытым без разрешения записи/удаления до окончания установки.
     import msvcrt
     kernel=c.WinDLL("kernel32",use_last_error=True,winmode=0x800)
@@ -128,7 +125,8 @@ def verify_and_install(path):
 
 def install(path=None):
     if driver_present():return "ViGEmBus уже установлен. InputForge не изменял его."
-    code=verify_and_install(path or bundled_path())
+    if path is None:raise ValueError("Сначала скачайте оригинальный установщик ViGEmBus и выберите его файл.")
+    code=verify_and_install(Path(path).resolve())
     if code is None:return "ViGEmBus уже установлен. InputForge не изменял его."
     if code not in (0,3010,1641):raise OSError(f"Установка ViGEmBus не завершена (код {code}).")
     if not installed_product():raise OSError("Не удалось подтвердить установку ViGEmBus 1.22.0.")

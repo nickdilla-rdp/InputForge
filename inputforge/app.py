@@ -573,17 +573,19 @@ class App(QMainWindow):
         dialog=QDialog(self);dialog.setWindowTitle("Виртуальный геймпад · ViGEmBus");dialog.setMinimumWidth(430);l=layout(dialog,20,12)
         l.addWidget(label("Драйвер виртуального Xbox / DualShock","heading",True))
         status=label("","accent",True);l.addWidget(status)
-        l.addWidget(label("Для игрового профиля нужен ViGEmBus 1.22.0. Это архивированный сторонний драйвер без дальнейшей поддержки. Если InputForge установлен, встроенный оригинальный установщик запускается с подтверждением Windows. В переносимой версии доступно скачивание с официального GitHub. После установки нажмите «Проверить» и повторите переключение профиля. При необходимости перезагрузите Windows. Основной профиль работает без драйвера.","muted",True))
+        l.addWidget(label("Для игрового профиля нужен ViGEmBus 1.22.0. Это архивированный сторонний драйвер. Он не включён в InputForge и не загружается автоматически. Скачайте оригинальный установщик с GitHub; если Windows блокирует файл, не восстанавливайте его. Затем можно выбрать проверенный файл, чтобы InputForge запомнил его установку и предложил отдельное удаление. Основной профиль работает без драйвера.","muted",True))
         def refresh(*_):
             self.refresh_driver();status.setText(self.driver_status.text())
-        if driver_install.bundled_path().is_file():
-            def install_driver(*_):
+        def install_driver(*_):
+            filename,_=QFileDialog.getOpenFileName(dialog,"Выберите скачанный оригинальный ViGEmBus 1.22.0",str(Path.home()/"Downloads"),"Установщик ViGEmBus (*.exe)")
+            if not filename:return
+            if QMessageBox.question(dialog,"Установка системного драйвера","InputForge проверит SHA-256 выбранного файла и запустит оригинальный установщик с подтверждением Windows. Продолжить?")==QMessageBox.StandardButton.Yes:
                 if self.running:self.stop()
-                try:QMessageBox.information(dialog,"ViGEmBus",driver_install.install())
+                try:QMessageBox.information(dialog,"ViGEmBus",driver_install.install(filename))
                 except (OSError,ValueError) as exc:QMessageBox.warning(dialog,"Установка драйвера",str(exc))
                 refresh()
-            l.addWidget(button("Установить ViGEmBus 1.22.0",install_driver,"primary"))
-        else:l.addWidget(button("Скачать официальный установщик 1.22.0",lambda:webbrowser.open(DRIVER_INSTALLER),"primary"))
+        l.addWidget(button("Скачать с официального GitHub",lambda:webbrowser.open(DRIVER_INSTALLER),"primary"))
+        l.addWidget(button("Установить скачанный файл…",install_driver))
         l.addWidget(button("Открыть страницу оригинального релиза",lambda:webbrowser.open(DRIVER_URL)))
         r=row();r.addWidget(button("Проверить",refresh));r.addWidget(button("Закрыть",dialog.accept));l.addLayout(r)
         refresh();dialog.exec();dialog.deleteLater()
@@ -1257,9 +1259,9 @@ def main():
             a=QApplication(sys.argv);theme(a);QMessageBox.critical(None,"Ошибка обновления",str(exc));raise SystemExit(1)
         return
     app=QApplication(sys.argv);theme(app)
-    if "--install-driver" in sys.argv or "--uninstall-driver" in sys.argv:
+    if "--uninstall-driver" in sys.argv:
         try:
-            message=driver_install.install() if "--install-driver" in sys.argv else driver_install.uninstall()
+            message=driver_install.uninstall()
             QMessageBox.information(None,"ViGEmBus",message)
         except (OSError,ValueError) as exc:
             QMessageBox.warning(None,"ViGEmBus",str(exc));raise SystemExit(1)
