@@ -18,6 +18,7 @@ from . import __version__, updater, startup
 from .core import Profile, Binding, Layer, BUTTONS, TARGETS, Engine, State, curve, split_targets, source_buttons, chord_key, physical_pressed, VIRTUAL_BUTTONS, VIRTUAL_TARGETS, merge_states
 from .keypicker import KeyPicker, icon, summary, compact_name
 from .profiles import Library
+from .presets import builtins
 from .windows import SendOutput, foreground_exe
 from .controllers import Controllers, Device
 from .calibration import Calibration
@@ -25,6 +26,8 @@ from .padart import PS_POS
 from .virtual import VirtualDevice, VirtualEngine, virtual_binding, load_client, DRIVER_URL
 from .keyboard_input import KeyboardSource
 from .sequences import SequenceDialog
+from .multi import MultiEngine
+from .hiding import Hiding, find_cli, DOCS as HIDHIDE_DOCS
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 BG="#101415"; PANEL="#191f21"; MUTED="#a1b0b1"; FG="#f1f7f5"; ACCENT="#79e6ce"; LINE="#344043"
@@ -327,9 +330,12 @@ class NativeInputFilter(QAbstractNativeEventFilter):
 
 class App(QMainWindow):
     def __init__(self,smoke=False,start_at_login=False):
-        super().__init__();self.smoke=smoke;self.start_at_login=start_at_login;self.exit_requested=False;self.auto_resume=False;self.auto_retry_at=0.;self.feedback_at=0.;self.feedback_color=None;self.rumble_keys=set();self.temp=tempfile.TemporaryDirectory() if smoke else None
+        super().__init__();self.smoke=smoke;self.start_at_login=start_at_login;self.exit_requested=False;self.auto_resume=False;self.auto_retry_at=0.;self.feedback_at=0.;self.feedback_color=None;self.rumble_keys=set();self.multi_profiles={};self.multi_colors={};self.temp=tempfile.TemporaryDirectory() if smoke else None
         self.directory=Path(self.temp.name if smoke else os.environ.get("LOCALAPPDATA",str(Path.home()))) / "InputForge"
-        self.load_error=""
+        self.load_error="";self.hiding=Hiding(self.directory)
+        if self.hiding.path.exists():
+            try:self.hiding.restore()
+            except (OSError,ValueError,KeyError) as exc:self.load_error="Не удалось восстановить предыдущий сеанс HidHide: "+str(exc)
         try:self.library=Library(self.directory)
         except Exception as exc:
             self.load_error=f"Не удалось прочитать профили: {exc}. Старые файлы не изменены."
@@ -767,14 +773,14 @@ class App(QMainWindow):
             except Exception as exc:QMessageBox.warning(self,"Ошибка экспорта",str(exc))
     def defaults(self,*_):
         if QMessageBox.question(self,"Восстановить раскладку?","Настройки активного профиля будут заменены исходными.")==QMessageBox.StandardButton.Yes:
-            self.stop();n=self.profile.name;self.profile=Profile.default();self.profile.name=n;self.populate();self.changed()
+            self.stop();n=self.profile.name;self.profile=builtins().get(self.library.active,Profile.default());self.profile.name=n;self.populate();self.changed()
     def build_monitor(self):
         p=QWidget();l=layout(p);self.pages.addWidget(p);w,c=card();l.addWidget(w)
         c.addWidget(label("Проверка устройства","heading"));self.device_info=label("Подключите геймпад по USB или Bluetooth.","accent",True);c.addWidget(self.device_info)
         self.live=label("Контроллер не подключён","muted",True);c.addWidget(self.live)
         self.raw_live=label("","muted",True);c.addWidget(self.raw_live)
         buttons=row();self.scan_btn=button("Обновить список",self.refresh_devices);buttons.addWidget(self.scan_btn)
-        self.calibrate_btn=button("Настроить кнопки и оси…",self.calibrate);self.calibrate_btn.setVisible(False);buttons.addWidget(self.calibrate_btn);self.keyboard_config_btn=button("Назначить клавиатуру и мышь…",self.configure_keyboard);self.keyboard_config_btn.setVisible(False);buttons.addWidget(self.keyboard_config_btn);buttons.addStretch();c.addLayout(buttons)
+        self.calibrate_btn=button("Настроить кнопки и оси…",self.calibrate);self.calibrate_btn.setVisible(False);buttons.addWidget(self.calibrate_btn);self.keyboard_config_btn=button("Назначить клавиатуру и мышь…",self.configure_keyboard);self.keyboard_config_btn.setVisible(False);buttons.addWidget(self.keyboard_config_btn);self.multi_config_btn=button("Профили контроллеров…",self.configure_multi);self.multi_config_btn.setVisible(False);buttons.addWidget(self.multi_config_btn);buttons.addStretch();c.addLayout(buttons)
         feedback=row();self.rumble_btn=button("Проверить вибрацию",self.test_rumble);feedback.addWidget(self.rumble_btn)
         feedback.addWidget(button("Цвет подсветки…",self.choose_led));self.rumble_strength=QSlider(Qt.Orientation.Horizontal);self.rumble_strength.setRange(0,100)
         self.rumble_strength.valueChanged.connect(lambda v:self.flag("rumble_scale",v/100));feedback.addWidget(label("Сила", "muted"));feedback.addWidget(self.rumble_strength,1);c.addLayout(feedback)
@@ -785,7 +791,7 @@ class App(QMainWindow):
         c.addLayout(plots,1)
     def feedback_targets(self):
         key=self.slot.currentData()
-        if key=="combined":return [d.id for d in self.input.devices if self.virtual_source_ids is None or d.id in self.virtual_source_ids]
+        if key in ("combined","multi"):return [d.id for d in self.input.devices if self.virtual_source_ids is None or d.id in self.virtual_source_ids]
         return [key] if key and key!="keyboard" else []
     def send_feedback(self,rumble=None,led=None):
         ok=False
@@ -809,7 +815,15 @@ class App(QMainWindow):
         self.profile.led_color=[color.red(),color.green(),color.blue()];self.changed()
         self.feedback_info.setText("Цвет отправлен контроллеру." if self.send_feedback(led=tuple(self.profile.led_color)) else "Цвет сохранён. Устройство может не поддерживать подсветку.")
     def game_feedback(self,now):
-        if not isinstance(self.engine,VirtualEngine) or now-self.feedback_at<.25:return
+        if now-self.feedback_at<.25:return
+        if isinstance(self.engine,MultiEngine):
+            self.feedback_at=now
+            for device,rumble,color in self.engine.feedback():
+                if rumble[:2]!=(0,0) or device in self.rumble_keys:
+                    if self.input.feedback(device,rumble=rumble):self.rumble_keys.add(device)
+                if color and self.multi_colors.get(device)!=color:self.input.feedback(device,led=color);self.multi_colors[device]=color
+            return
+        if not isinstance(self.engine,VirtualEngine):return
         self.feedback_at=now
         large,small,color=getattr(self.engine.output,"feedback_state",(0,0,None))
         scale=self.engine.profile.rumble_scale
@@ -834,12 +848,76 @@ class App(QMainWindow):
         settings={}
         try:settings=json.loads((self.directory/"settings.json").read_text(encoding="utf-8"))
         except (OSError,ValueError):pass
+        self.multi_profiles=settings.get("multi_profiles",{}) if isinstance(settings.get("multi_profiles",{}),dict) else {}
         self.activate_at_login.setChecked(bool(settings.get("activate_at_login",True)));self.close_to_tray.setChecked(bool(settings.get("close_to_tray",True)))
         self.activate_at_login.toggled.connect(self.save_settings);self.close_to_tray.toggled.connect(self.save_settings)
         self.activate_at_login.setEnabled(self.launch_at_login.isChecked());c.addWidget(self.activate_at_login);c.addWidget(self.close_to_tray)
         c.addWidget(label("Автозапуск ждёт подключения контроллера. Кнопка «Выход» в трее полностью останавливает программу.","muted",True))
+        c.addSpacing(10);c.addWidget(label("Исходный контроллер · экспериментально","heading"))
+        self.hiding_info=label("","muted",True);c.addWidget(self.hiding_info);self.refresh_hiding()
+        hrow=row();hrow.addWidget(button("Скрыть физический геймпад…",self.configure_hiding));hrow.addWidget(button("Восстановить устройства",self.restore_hiding));c.addLayout(hrow)
+        c.addWidget(button("Официальная документация HidHide",lambda:webbrowser.open(HIDHIDE_DOCS)))
         c.addWidget(label("Привязки задаются в «Мои профили». Работает только после активации раскладки, не запускает игры.","muted",True));c.addSpacing(8);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Поддержка SDL2 (включая PlayStation, Xbox и совместимые HID-геймпады), резерв WinMM/XInput. Вывод клавиатуры и мыши.","muted",True))
         c.addWidget(button("Открыть релизы в браузере",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/releases")));c.addWidget(button("Открыть страницу проекта",lambda:webbrowser.open(f"https://github.com/{updater.REPO}")));c.addWidget(button("Лицензии и исходный код Qt",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/blob/main/licenses/NOTICE.md")));c.addStretch()
+    def refresh_hiding(self):
+        if not hasattr(self,"hiding_info"):return
+        if self.hiding.path.exists():self.hiding_info.setText("Сеанс скрытия активен. Восстановите устройство после использования; при выходе InputForge попробует вернуть только свои изменения.")
+        elif find_cli():self.hiding_info.setText("HidHide обнаружен. Выберите физический игровой HID-контроллер. Не выбирайте виртуальный выход.")
+        else:self.hiding_info.setText("Необязательный драйвер HidHide не обнаружен. Без него программы могут видеть и физический, и виртуальный контроллер.")
+    def configure_hiding(self):
+        if not getattr(sys,"frozen",False):QMessageBox.information(self,"HidHide","Скрытие доступно только из собранного EXE, чтобы не разрешать доступ всем Python-приложениям.");return
+        if self.hiding.path.exists():QMessageBox.information(self,"HidHide","Сначала восстановите текущий сеанс скрытия.");return
+        if not find_cli():
+            if QMessageBox.question(self,"HidHide","Для скрытия нужен отдельно установленный HidHide. Открыть официальную документацию?")==QMessageBox.StandardButton.Yes:webbrowser.open(HIDHIDE_DOCS)
+            return
+        self.stop()
+        try:devices=self.hiding.devices()
+        except (OSError,ValueError,TypeError) as exc:QMessageBox.warning(self,"HidHide",str(exc));return
+        if not devices:QMessageBox.information(self,"HidHide","Игровые HID-устройства не найдены.");return
+        dialog=QDialog(self);dialog.setWindowTitle("Скрытие исходного устройства");dialog.resize(680,335);l=layout(dialog,20,12)
+        l.addWidget(label("Выберите физический контроллер","heading"));l.addWidget(label("Выбранный контроллер станет недоступен другим приложениям. InputForge сохранит доступ. Не скрывайте виртуальный Xbox / DS4. После изменения переподключите геймпад; ограничения конкретных игр остаются в силе.","muted",True))
+        choice=Combo();choice.addItem("Выберите устройство",None)
+        for path,title in devices.items():choice.addItem(title+" · "+path,path)
+        l.addWidget(choice);selected=label("","accent",True);l.addWidget(selected)
+        r=row();r.addStretch();r.addWidget(button("Отмена",dialog.reject));ok=button("Скрыть",dialog.accept,"primary");ok.setEnabled(False);r.addWidget(ok);l.addLayout(r)
+        def select(*_):selected.setText(choice.currentData() or "");ok.setEnabled(bool(choice.currentData()))
+        choice.currentIndexChanged.connect(select);l.addStretch()
+        if dialog.exec() and choice.currentData():
+            try:self.hiding.activate(choice.currentData());self.note.setText("Скрытие включено. Переподключите физический контроллер.")
+            except (OSError,ValueError,TypeError) as exc:QMessageBox.warning(self,"HidHide",str(exc))
+        dialog.deleteLater();self.refresh_hiding()
+    def restore_hiding(self,*_):
+        try:
+            if self.hiding.restore():self.note.setText("Исходное устройство восстановлено. При необходимости переподключите его.")
+        except (OSError,ValueError,KeyError) as exc:QMessageBox.warning(self,"HidHide",str(exc)+"\nОткройте оригинальный конфигуратор HidHide для ручного восстановления.")
+        self.refresh_hiding()
+    def physical_devices(self):
+        return [d for d in self.input.devices if self.virtual_source_ids is None or d.id in self.virtual_source_ids]
+    def multi_sources(self):
+        # Идентификатор модели + порядковый номер среди одинаковых моделей.
+        counts={};result=[]
+        for d in self.physical_devices():
+            key=d.backend+":"+d.guid;counts[key]=counts.get(key,0)+1
+            result.append((d,key+":"+str(counts[key])))
+        return result
+    def configure_multi(self):
+        self.stop();dialog=QDialog(self);dialog.setWindowTitle("Независимые профили контроллеров");dialog.resize(660,390);l=layout(dialog,20,12)
+        l.addWidget(label("Профиль для каждого контроллера","heading"));l.addWidget(label("Каждый вход работает независимо. Виртуальный выход создаёт отдельный виртуальный геймпад. Одинаковые физические модели различаются порядком подключения.","muted",True))
+        fields={}
+        for d,key in self.multi_sources():
+            l.addWidget(label(d.caption,"accent",True));combo=Combo();combo.addItem("Не использовать",None)
+            for pid,p in self.library.items.items():combo.addItem(p.name,pid)
+            combo.setCurrentIndex(max(0,combo.findData(self.multi_profiles.get(key,self.library.active))));l.addWidget(combo);fields[key]=combo
+        l.addStretch();r=row();r.addStretch();r.addWidget(button("Отмена",dialog.reject));r.addWidget(button("Сохранить",dialog.accept,"primary"));l.addLayout(r)
+        if dialog.exec():
+            self.multi_profiles.update({k:c.currentData() for k,c in fields.items()});self.save_settings();self.note.setText("Профили устройств сохранены.")
+        dialog.deleteLater()
+    def make_multi(self):
+        assignments={d.id:pid for d,key in self.multi_sources() if (pid:=self.multi_profiles.get(key,self.library.active)) in self.library.items}
+        if not assignments:raise OSError("Назначьте хотя бы один профиль в «Диагностике».")
+        self.virtual_source_ids=set(d.id for d in self.physical_devices())
+        try:return MultiEngine(assignments,self.library.items,SendOutput())
+        except BaseException:self.virtual_source_ids=None;raise
     def configure_keyboard(self):
         self.stop();dialog=QDialog(self);dialog.setWindowTitle("Клавиатура и мышь → геймпад");dialog.setMinimumWidth(510);l=layout(dialog,18,12)
         l.addWidget(label("Кнопки клавиатуры и мыши","heading"));l.addWidget(label("Выберите действие физического ввода. Исходные события Windows не подавляются.","muted",True))
@@ -883,7 +961,7 @@ class App(QMainWindow):
     def save_settings(self,*_):
         try:
             self.directory.mkdir(parents=True,exist_ok=True);f=self.directory/"settings.json";tmp=f.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"auto_profiles":self.auto_profiles.isChecked(),"activate_at_login":self.activate_at_login.isChecked(),"close_to_tray":self.close_to_tray.isChecked()}),encoding="utf-8");tmp.replace(f)
+            tmp.write_text(json.dumps({"auto_profiles":self.auto_profiles.isChecked(),"activate_at_login":self.activate_at_login.isChecked(),"close_to_tray":self.close_to_tray.isChecked(),"multi_profiles":self.multi_profiles}),encoding="utf-8");tmp.replace(f)
         except OSError as exc:self.note.setText(str(exc))
     def auto_switch(self,now):
         self.last_process_scan=now
@@ -897,7 +975,7 @@ class App(QMainWindow):
         self.tray=None
         if self.smoke or not QSystemTrayIcon.isSystemTrayAvailable():return
         self.tray=QSystemTrayIcon(self.windowIcon(),self);menu=QMenu(self)
-        menu.addAction("Открыть InputForge",self.restore_window);menu.addAction("Активировать / остановить",self.toggle);menu.addSeparator();menu.addAction("Выход",self.quit_app)
+        menu.addAction("Открыть InputForge",self.restore_window);menu.addAction("Активировать / остановить",self.toggle);menu.addAction("Восстановить исходный контроллер",self.restore_hiding);menu.addSeparator();menu.addAction("Выход",self.quit_app)
         self.tray.setContextMenu(menu);self.tray.setToolTip("InputForge");self.tray.activated.connect(lambda reason:self.restore_window() if reason==QSystemTrayIcon.ActivationReason.DoubleClick else None);self.tray.show();QApplication.instance().setQuitOnLastWindowClosed(False)
     def restore_window(self):
         self.showNormal();self.raise_();self.activateWindow()
@@ -909,13 +987,14 @@ class App(QMainWindow):
     def selected_input(self,key):
         if key=="keyboard" and self.keyboard_source:return Device("keyboard","Клавиатура и мышь","generic","Windows","keyboard",True)
         if key=="combined":return Device("combined","Все контроллеры","generic","Объединение","combined",True)
+        if key=="multi":return Device("multi","Отдельные профили","generic","Несколько устройств","multi",True)
         return self.input.get(key)
     def read_state(self):
         key=self.slot.currentData()
         if key=="keyboard":
             active_profile=self.engine.profile if self.running and self.engine else self.profile
             return self.keyboard_source.read(active_profile) if self.keyboard_source else None
-        if key=="combined":
+        if key in ("combined","multi"):
             return merge_states(self.input.read(d.id) for d in self.input.devices if self.virtual_source_ids is None or d.id in self.virtual_source_ids)
         return self.input.read(key)
     def refresh_devices(self,*_):
@@ -923,8 +1002,9 @@ class App(QMainWindow):
         try:devices=self.input.scan()
         except (OSError,ValueError) as exc:self.note.setText("Не удалось обнаружить устройства: "+str(exc));return
         if self.virtual_source_ids is not None:devices=[d for d in devices if d.id in self.virtual_source_ids]
-        if len(devices)>=2 or (devices and self.slot.currentData()=="combined"):
-            devices=devices+[self.selected_input("combined")]
+        count=len(devices);old_choice=self.slot.currentData()
+        if count>=2 or (count and old_choice=="combined"):devices=devices+[self.selected_input("combined")]
+        if count>=2 or (count and old_choice=="multi"):devices=devices+[self.selected_input("multi")]
         if self.keyboard_source:devices=devices+[self.selected_input("keyboard")]
         if devices==self.devices:return
         old=self.slot.currentData();self.devices=devices
@@ -943,11 +1023,12 @@ class App(QMainWindow):
         self.connection.setStyleSheet(f"color:{ACCENT if d else MUTED}")
         self.pad_heading.setText("Контроллер · PlayStation" if self.family=="ps" else "Ваш контроллер")
         self.device_info.setText(f"{d.name} · {d.backend} · "+("Стандартная раскладка" if d.mapped else "Настраиваемая раскладка") if d else "Подключите геймпад по USB или Bluetooth.")
-        self.calibrate_btn.setVisible(bool(d and not d.mapped));self.keyboard_config_btn.setVisible(bool(d and d.id=="keyboard"))
+        self.calibrate_btn.setVisible(bool(d and not d.mapped));self.keyboard_config_btn.setVisible(bool(d and d.id=="keyboard"));self.multi_config_btn.setVisible(bool(d and d.id=="multi"))
         self.raw_live.setText("")
         self.select(self.selected)
         self.diagram.update()
         if d and d.id=="keyboard":self.note.setText("Клавиатура и мышь как вход: выберите виртуальный выход. Настройте клавиши в «Диагностике».")
+        elif d and d.id=="multi":self.note.setText("Независимый режим: назначьте каждому геймпаду профиль в «Диагностике».")
         elif d and d.id=="combined":self.note.setText("Все физические геймпады объединены в одну раскладку. Для отдельных настроек выберите устройство.")
         elif d:self.note.setText("Контроллер обнаружен. Проверьте кнопки в разделе «Диагностика»." if d.mapped else "Контроллер обнаружен. Если кнопки или оси перепутаны, настройте их в «Диагностике».")
     def calibrate(self,*_):
@@ -984,14 +1065,17 @@ class App(QMainWindow):
         if self.running:return True
         if not silent and not self.save():return False
         try:
-            if self.engine:self.engine.reset();self.engine=None
+            if self.engine:
+                if isinstance(self.engine,(VirtualEngine,MultiEngine)):self.engine.close()
+                else:self.engine.reset()
+                self.engine=None
             state=self.read_state()
             if state is None:raise OSError("Подключите контроллер и выберите его в списке.")
-            if self.profile.output_mode=="keyboard" and self.selected_device and not self.selected_device.mapped and self.profile.mouse_enabled and max(abs(v) for v in state.right)>.75:
+            if self.slot.currentData()!="multi" and self.profile.output_mode=="keyboard" and self.selected_device and not self.selected_device.mapped and self.profile.mouse_enabled and max(abs(v) for v in state.right)>.75:
                 raise OSError("Правый стик сильно отклонён. Отпустите его или проверьте соответствие осей в «Диагностике».")
-            self.engine=self.make_engine(self.profile,wait_neutral=True);self.running=True;self.run_btn.setText("Остановить");self.slot.setEnabled(self.profile.output_mode=="keyboard")
+            self.engine=self.make_multi() if self.slot.currentData()=="multi" else self.make_engine(self.profile,wait_neutral=True);self.running=True;self.run_btn.setText("Остановить");self.slot.setEnabled(self.profile.output_mode=="keyboard" and not isinstance(self.engine,MultiEngine))
             self.feedback_color=None
-            if self.profile.led_color:self.send_feedback(led=tuple(self.profile.led_color))
+            if self.profile.led_color and not isinstance(self.engine,MultiEngine):self.send_feedback(led=tuple(self.profile.led_color))
             self.note.setText("Раскладка активна. "+("Ctrl+Alt+F8 — остановка из любого окна." if self.hotkey else "F8 или Esc в окне программы останавливают ввод."))
             return True
         except Exception as exc:
@@ -1000,15 +1084,15 @@ class App(QMainWindow):
             return False
     def stop(self,*_,keep_resume=False):
         if not keep_resume:self.auto_resume=False
-        self.stop_rumble();self.feedback_color=None
+        self.stop_rumble();self.feedback_color=None;self.multi_colors.clear()
         self.running=False;self.run_btn.setText("Активировать");self.slot.setEnabled(True);self.virtual_source_ids=None
         if self.keyboard_source:self.keyboard_source.stop()
         if self.engine:
             try:
-                if isinstance(self.engine,VirtualEngine):self.engine.close()
+                if isinstance(self.engine,(VirtualEngine,MultiEngine)):self.engine.close()
                 else:self.engine.reset()
             except OSError as exc:
-                if isinstance(self.engine,VirtualEngine):self.engine=None
+                if isinstance(self.engine,(VirtualEngine,MultiEngine)):self.engine=None
                 self.note.setText(str(exc));return
             self.engine=None;self.note.setText("Раскладка остановлена.")
     def tick(self):
@@ -1021,6 +1105,11 @@ class App(QMainWindow):
             elif self.auto_resume and not self.running and state is not None and self.slot.currentData()!="keyboard" and now>=self.auto_retry_at:
                 self.auto_retry_at=now+5
                 self.activate(silent=True)
+            elif self.running and isinstance(self.engine,MultiEngine):
+                if not self.engine.tick(self.input.read,now):self.stop();self.note.setText("Все активные контроллеры отключены.")
+                else:
+                    self.game_feedback(now)
+                    if self.engine.errors:self.note.setText(str(self.engine.errors.pop(0)[1]))
             elif self.running:
                 action=self.engine.tick(state)
                 self.game_feedback(now)
@@ -1091,7 +1180,12 @@ class App(QMainWindow):
         if self.dirty and not self.smoke:
             choice=QMessageBox.question(self,"Сохранить изменения?","Сохранить текущий профиль перед закрытием?",QMessageBox.StandardButton.Save|QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel)
             if choice==QMessageBox.StandardButton.Cancel or (choice==QMessageBox.StandardButton.Save and not self.save()):self.exit_requested=False;event.ignore();return
-        self.stop();self.timer.stop();self.event_timer.stop();self.input.close()
+        self.stop()
+        if self.hiding.path.exists():
+            try:self.hiding.restore()
+            except (OSError,ValueError,KeyError) as exc:
+                if not self.smoke:QMessageBox.warning(self,"HidHide",str(exc)+"\nНастройки можно восстановить в HidHide. Журнал сохранён.")
+        self.timer.stop();self.event_timer.stop();self.input.close()
         QApplication.instance().removeNativeEventFilter(self.native_filter)
         if self.hotkey:self.hotkey_user32.UnregisterHotKey.argtypes=[__import__("ctypes").c_void_p,__import__("ctypes").c_int];self.hotkey_user32.UnregisterHotKey(int(self.winId()),0x4946)
         if self.tray:self.tray.hide()
@@ -1181,7 +1275,11 @@ def main():
                 assert len(win.category_buttons)==8
                 win.select("Right Up");assert win.group_pages.currentIndex()==5
                 win.select("RT");win.set_target("Mouse1");assert win.binding("RT").target=="Mouse1"
-                for page in range(1,5):win.show_page(page);app.processEvents()
+                for page in range(1,5):
+                    win.show_page(page);app.processEvents()
+                    if "--screenshot" in sys.argv and page in (2,4):
+                        filename="InputForge-profiles.png" if page==2 else "InputForge-settings.png"
+                        assert win.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name(filename)))
                 win.show_page(0);win.select("A");app.processEvents()
                 picker=KeyPicker(win,("Ctrl","R"));picker.show();app.processEvents()
                 for key in ("Win","VolumeUp","Mouse4","F24"):picker.toggle(key)
@@ -1208,6 +1306,13 @@ def main():
                 try:
                     key=f"sdl:{sdl.JoystickGetDeviceInstanceID(index)}"
                     win.refresh_devices();assert win.slot.findData(key)>=0
+                    extra=attach(0,6,14,1);assert extra>=0
+                    try:
+                        win.refresh_devices();assert win.slot.findData("multi")>=0
+                        assert len(win.multi_sources())>=2
+                        win.slot.setCurrentIndex(win.slot.findData("multi"));assert win.multi_config_btn
+                    finally:detach(extra);win.refresh_devices()
+                    assert win.slot.findData(key)>=0
                     win.slot.setCurrentIndex(win.slot.findData(key));assert win.selected_device.id==key
                     d,joy,pad=sdl.opened[key];assert press(joy,1,1)==0;sdl.pump()
                     raw=win.input.raw(key);assert 1 in raw.buttons
