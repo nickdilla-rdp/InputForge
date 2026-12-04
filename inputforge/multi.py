@@ -28,6 +28,7 @@ class KeyChannel:
     def __init__(self,shared,owner):self.shared=shared;self.owner=owner
     def key(self,key,down):self.shared.key(self.owner,key,down)
     def move(self,dx,dy):self.shared.output.move(dx,dy)
+    def scroll(self,dx,dy):self.shared.output.scroll(dx,dy)
 
 class MultiEngine:
     """Каждый вход имеет собственный движок, слой, профиль и виртуальное устройство.

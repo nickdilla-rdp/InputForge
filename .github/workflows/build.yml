@@ -54,6 +54,18 @@ jobs:
           if-no-files-found: error
       - name: Сборка переносимой версии
         run: python build_windows.py
+      - name: Подготовка официального ViGEmBus 1.22.0
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/drivers | Out-Null
+          $file = "dist/drivers/ViGEmBus_1.22.0_x64_x86_arm64.exe"
+          Invoke-WebRequest -Uri "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" -OutFile $file
+          $expected = "89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A"
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected) { throw "ViGEmBus SHA256 mismatch" }
+          $signature = Get-AuthenticodeSignature $file
+          if ($signature.Status -ne "Valid") { throw "ViGEmBus Authenticode: $($signature.Status)" }
+          Write-Host "Проверена подпись оригинального установщика: $($signature.SignerCertificate.Subject)"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/nefarius/ViGEmBus/v1.22.0/LICENSE" -OutFile "licenses/ViGEmBus.txt"
       - name: Сборка установщика
         shell: pwsh
         run: |
@@ -72,6 +84,9 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
           $exe = Join-Path $target 'InputForge.exe'
           if (-not (Test-Path $exe)) { throw "Custom destination was not used" }
+          $bundled = Join-Path $target "drivers/ViGEmBus_1.22.0_x64_x86_arm64.exe"
+          if ((Get-FileHash $bundled -Algorithm SHA256).Hash -ne "89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A") { throw "Bundled driver mismatch" }
+          if (Test-Path "HKCU:\Software\InputForge\Driver") { throw "Silent setup unexpectedly recorded driver ownership" }
           python -c "import sys; from inputforge.updater import installed_at; assert installed_at(sys.argv[1])" "$exe"
           if ($LASTEXITCODE -ne 0) { throw "Не удалось определить установленную версию" }
           $env:INPUTFORGE_SMOKE_LOG = Join-Path $env:RUNNER_TEMP 'inputforge-smoke.log'
@@ -90,6 +105,7 @@ jobs:
           $p = Start-Process -FilePath $uninstall.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
           if (Test-Path $exe) { throw "Uninstall did not remove the application" }
+          if (Test-Path $bundled) { throw "Bundled driver installer was not removed" }
       - uses: actions/upload-artifact@v4
         with:
           name: InputForge-Windows-x64
@@ -130,7 +146,7 @@ jobs:
           gh release create "$TAG" InputForge.exe InputForge-Setup-*-x64.exe SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "InputForge $TAG — предварительная версия" \
-            --notes "InputForge 0.7.2: исправлена инверсия вертикали правого стика встроенного основного профиля; однократное обновление существующего профиля без сброса других назначений. Проверка ViGEmBus в настройках и кнопка официального установщика при ошибке переключения. Для виртуального выхода необходим отдельно установленный архивированный ViGEmBus 1.22.0; драйвер не включён. Файлы пока не подписаны. SHA256SUMS.txt содержит контрольные суммы."
+            --notes "InputForge 0.7.3: плавная аналоговая прокрутка курками с регулируемой скоростью. Официальный ViGEmBus 1.22.0 включён в полный установщик как необязательный компонент; при обновлении без подтверждения драйвер не устанавливается. Удаление только с согласия пользователя и только если пакет был установлен через InputForge. Переносимая версия по-прежнему без установщика драйвера. Программа пока не подписана, оригинальный установщик ViGEmBus проверен по SHA256 и подписи. SHA256SUMS.txt содержит контрольные суммы."
   verify-update:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: release

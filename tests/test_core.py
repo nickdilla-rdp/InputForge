@@ -189,3 +189,38 @@ class LayerAndDoubleTests(unittest.TestCase):
             self.assertTrue(moves)
             self.assertGreater(moves[-1][index]*sign,0)
             self.assertEqual(moves[-1][1-index],0)
+
+    def test_smooth_trigger_scroll_proportional_and_stop(self):
+        class ScrollOutput(Output):
+            def scroll(self,x,y):self.events.append(("scroll",x,y))
+        def run(pressure,side):
+            out=ScrollOutput();p=Profile(bindings={"LT":Binding("WheelDown","turbo"),"RT":Binding("WheelUp","turbo")})
+            e=Engine(out,p);e.tick(State(),0)
+            for i in range(1,126):e.tick(State(triggers=(pressure,0) if side==0 else (0,pressure)),i*.008)
+            events=[v for v in out.events if v[0]=="scroll"]
+            self.assertTrue(events)
+            self.assertTrue(all(abs(v[2])<120 for v in events))
+            self.assertTrue(all(v[2]<0 if side==0 else v[2]>0 for v in events))
+            count=len(out.events);e.tick(State(),1.008);e.tick(None,1.016);self.assertEqual(len(out.events),count)
+            return abs(sum(v[2] for v in events))
+        self.assertGreater(run(1.,1),run(.35,1)*2)
+        self.assertAlmostEqual(run(1.,0),1440,delta=1)
+
+    def test_smooth_scroll_keeps_custom_repeat_and_cancels_opposite(self):
+        class ScrollOutput(Output):
+            def scroll(self,x,y):self.events.append(("scroll",x,y))
+        out=ScrollOutput();e=Engine(out,Profile(bindings={"LT":Binding("WheelDown","turbo"),"RT":Binding("WheelUp","turbo")}))
+        e.tick(State(),0);e.tick(State(triggers=(1,1)),.02);self.assertEqual(out.events,[])
+        e=Engine(out,Profile(bindings={"LT":Binding("WheelDown","turbo",repeat_interval_ms=100)}))
+        for t in (0,.04,.06,.11):e.tick(State(triggers=(1,0)),t)
+        self.assertEqual(out.events,[("WheelDown",True),("WheelDown",False),("WheelDown",True)])
+
+    def test_scroll_waits_for_neutral_and_layer_consumes_trigger(self):
+        class ScrollOutput(Output):
+            def scroll(self,x,y):self.events.append(("scroll",x,y))
+        out=ScrollOutput();p=Profile(bindings={"LT":Binding("WheelDown","turbo")},layers=[Layer("L","LT","hold")])
+        e=Engine(out,p,wait_neutral=True)
+        e.tick(State(triggers=(.2,0)),0);e.tick(State(triggers=(.2,0)),.02)
+        self.assertEqual(out.events,[])
+        e.tick(State(),.03);e.tick(State(triggers=(1,0)),.05);e.tick(State(triggers=(1,0)),.07)
+        self.assertEqual(out.events,[])

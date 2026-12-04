@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QRadial
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
     QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget, QComboBox, QLineEdit, QSlider, QSpinBox,
     QCheckBox, QScrollArea, QFileDialog, QMessageBox as QtMessageBox, QInputDialog, QDialog, QListWidget, QMenu, QSizePolicy, QSystemTrayIcon, QColorDialog)
-from . import __version__, updater, startup
+from . import __version__, updater, startup, driver_install
 from .core import Profile, Binding, Layer, BUTTONS, TARGETS, Engine, State, curve, split_targets, source_buttons, chord_key, physical_pressed, VIRTUAL_BUTTONS, VIRTUAL_TARGETS, merge_states
 from .keypicker import KeyPicker, icon, summary, compact_name
 from .profiles import Library
@@ -573,10 +573,17 @@ class App(QMainWindow):
         dialog=QDialog(self);dialog.setWindowTitle("Виртуальный геймпад · ViGEmBus");dialog.setMinimumWidth(430);l=layout(dialog,20,12)
         l.addWidget(label("Драйвер виртуального Xbox / DualShock","heading",True))
         status=label("","accent",True);l.addWidget(status)
-        l.addWidget(label("Для игрового профиля нужен ViGEmBus 1.22.0. Это архивированный сторонний драйвер без дальнейшей поддержки. Установщик открывается с официального GitHub; установка производится вручную с подтверждением Windows. После установки нажмите «Проверить» и повторите переключение профиля. При необходимости перезагрузите Windows. Основной профиль работает без драйвера.","muted",True))
+        l.addWidget(label("Для игрового профиля нужен ViGEmBus 1.22.0. Это архивированный сторонний драйвер без дальнейшей поддержки. Если InputForge установлен, встроенный оригинальный установщик запускается с подтверждением Windows. В переносимой версии доступно скачивание с официального GitHub. После установки нажмите «Проверить» и повторите переключение профиля. При необходимости перезагрузите Windows. Основной профиль работает без драйвера.","muted",True))
         def refresh(*_):
             self.refresh_driver();status.setText(self.driver_status.text())
-        l.addWidget(button("Скачать официальный установщик 1.22.0",lambda:webbrowser.open(DRIVER_INSTALLER),"primary"))
+        if driver_install.bundled_path().is_file():
+            def install_driver(*_):
+                if self.running:self.stop()
+                try:QMessageBox.information(dialog,"ViGEmBus",driver_install.install())
+                except (OSError,ValueError) as exc:QMessageBox.warning(dialog,"Установка драйвера",str(exc))
+                refresh()
+            l.addWidget(button("Установить ViGEmBus 1.22.0",install_driver,"primary"))
+        else:l.addWidget(button("Скачать официальный установщик 1.22.0",lambda:webbrowser.open(DRIVER_INSTALLER),"primary"))
         l.addWidget(button("Открыть страницу оригинального релиза",lambda:webbrowser.open(DRIVER_URL)))
         r=row();r.addWidget(button("Проверить",refresh));r.addWidget(button("Закрыть",dialog.accept));l.addLayout(r)
         refresh();dialog.exec();dialog.deleteLater()
@@ -676,12 +683,13 @@ class App(QMainWindow):
         p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
         w,c=card();l.addWidget(w,1);c.addWidget(label("Управление стиками","heading"));c.addWidget(label("Настройте чувствительность и устраните случайные движения.","muted",True))
         self.sliders={};self.values={}
-        for key,t,low,high,scale in (("deadzone","Мёртвая зона",0,95,100),("exponent","Кривая отклика",25,400,100),("sensitivity","Скорость курсора",20,3000,1),("turbo_hz","Частота повтора",1,20,1)):
+        for key,t,low,high,scale in (("deadzone","Мёртвая зона",0,95,100),("exponent","Кривая отклика",25,400,100),("sensitivity","Скорость курсора",20,3000,1),("turbo_hz","Частота повтора",1,20,1),("scroll_speed","Скорость прокрутки курками",2,30,1)):
             rr=row();rr.addWidget(label(t),1);v=label("","accent");rr.addWidget(v);c.addLayout(rr)
             slider=QSlider(Qt.Orientation.Horizontal);slider.setRange(low,high);slider.valueChanged.connect(lambda n,k=key,sc=scale:self.slider_changed(k,n/sc));c.addWidget(slider);self.sliders[key]=(slider,scale);self.values[key]=v
         self.curve_info=label("","muted",True);c.addWidget(self.curve_info)
         self.mouse=QCheckBox("Правый стик управляет мышью");self.invert=QCheckBox("Инвертировать вертикальную ось")
-        self.mouse.toggled.connect(lambda v:self.flag("mouse_enabled",v));self.invert.toggled.connect(lambda v:self.flag("invert_y",v));c.addWidget(self.mouse);c.addWidget(self.invert);c.addStretch()
+        self.mouse.toggled.connect(lambda v:self.flag("mouse_enabled",v));self.invert.toggled.connect(lambda v:self.flag("invert_y",v));c.addWidget(self.mouse);c.addWidget(self.invert)
+        self.smooth_scroll=QCheckBox("Плавная прокрутка курками L2 / R2");self.smooth_scroll.toggled.connect(lambda v:self.flag("smooth_scroll",v));c.addWidget(self.smooth_scroll);c.addStretch()
         c.addWidget(button("Восстановить настройки стиков",self.reset_sticks))
         w,c=card();l.addWidget(w,1);c.addWidget(label("Проверка в реальном времени","heading",True));c.addWidget(label("Круг — мёртвая зона. Двигайте правый стик.","muted",True));self.stick=StickPlot(self);c.addWidget(self.stick,1)
         c.addWidget(label("Датчики · при поддержке SDL2","heading"));self.gyro=QCheckBox("Гироскоп управляет мышью");self.touch=QCheckBox("Тачпад управляет мышью")
@@ -702,7 +710,7 @@ class App(QMainWindow):
         if not self.syncing:setattr(self.profile,k,v);self.changed()
     def reset_sticks(self):
         d=Profile.default()
-        for k in list(self.sliders)+["mouse_enabled","invert_y","gyro_mouse","touch_mouse"]:setattr(self.profile,k,getattr(d,k))
+        for k in list(self.sliders)+["mouse_enabled","invert_y","gyro_mouse","touch_mouse","smooth_scroll"]:setattr(self.profile,k,getattr(d,k))
         self.profile.left_gain=d.left_gain;self.profile.right_curve=[];self.populate();self.changed()
     def build_profiles(self):
         p=QWidget();l=layout(p,0,12,True);self.pages.addWidget(p)
@@ -759,7 +767,7 @@ class App(QMainWindow):
         for k,(slider,scale) in self.sliders.items():
             n=getattr(self.profile,k);slider.setValue(round(n*scale));self.slider_changed(k,n)
         self.curve_info.setText("Импортированная кривая отклика · "+str(len(self.profile.right_curve))+" точки" if self.profile.right_curve else "Стандартная кривая отклика")
-        self.mouse.setChecked(self.profile.mouse_enabled);self.invert.setChecked(self.profile.invert_y);self.gyro.setChecked(self.profile.gyro_mouse);self.touch.setChecked(self.profile.touch_mouse);self.rumble_strength.setValue(round(self.profile.rumble_scale*100));self.syncing=False
+        self.smooth_scroll.setChecked(self.profile.smooth_scroll);self.mouse.setChecked(self.profile.mouse_enabled);self.invert.setChecked(self.profile.invert_y);self.gyro.setChecked(self.profile.gyro_mouse);self.touch.setChecked(self.profile.touch_mouse);self.rumble_strength.setValue(round(self.profile.rumble_scale*100));self.syncing=False
     def save(self,*_):
         try:
             # Незаконченный текст не должен незаметно теряться.
@@ -1249,6 +1257,13 @@ def main():
             a=QApplication(sys.argv);theme(a);QMessageBox.critical(None,"Ошибка обновления",str(exc));raise SystemExit(1)
         return
     app=QApplication(sys.argv);theme(app)
+    if "--install-driver" in sys.argv or "--uninstall-driver" in sys.argv:
+        try:
+            message=driver_install.install() if "--install-driver" in sys.argv else driver_install.uninstall()
+            QMessageBox.information(None,"ViGEmBus",message)
+        except (OSError,ValueError) as exc:
+            QMessageBox.warning(None,"ViGEmBus",str(exc));raise SystemExit(1)
+        return
     if diagnostics:logfile.write("QApplication создано\n")
     import gc
     import shiboken6

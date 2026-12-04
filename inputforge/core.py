@@ -101,6 +101,8 @@ class Profile:
     exponent: float = 1.3
     sensitivity: float = 900
     turbo_hz: float = 6
+    smooth_scroll: bool = True
+    scroll_speed: float = 12.
     mouse_enabled: bool = True
     invert_y: bool = False
     output_mode: str = "keyboard"
@@ -145,11 +147,11 @@ class Profile:
             binding.validate()
             if any(k not in VIRTUAL_TARGETS for k in split_targets(binding.target)+split_targets(binding.double_target)+tuple(k for step in binding.sequence for k in split_targets(step["target"]))):raise ValueError("Виртуальный выход принимает только кнопки геймпада")
         for key, lo, hi in (("deadzone", 0, .95), ("exponent", .25, 4),
-                           ("sensitivity", 20, 3000), ("turbo_hz", 1, 20), ("gyro_gain",50,2000), ("touch_gain",100,3000), ("rumble_scale",0,1)):
+                           ("sensitivity", 20, 3000), ("turbo_hz", 1, 20), ("scroll_speed", 2, 30), ("gyro_gain",50,2000), ("touch_gain",100,3000), ("rumble_scale",0,1)):
             n = getattr(self, key)
             if isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n) or not lo <= n <= hi:
                 raise ValueError(f"Некорректное значение: {key}")
-        if not isinstance(self.mouse_enabled, bool) or not isinstance(self.invert_y, bool) or not isinstance(self.gyro_mouse,bool) or not isinstance(self.touch_mouse,bool):
+        if not isinstance(self.smooth_scroll, bool) or not isinstance(self.mouse_enabled, bool) or not isinstance(self.invert_y, bool) or not isinstance(self.gyro_mouse,bool) or not isinstance(self.touch_mouse,bool):
             raise ValueError("Некорректная настройка мыши")
         return self
     @classmethod
@@ -239,7 +241,13 @@ class Engine:
         self.active = set()
         self.last = None
         self.remainder = [0.,0.]
+        self.scroll_fraction={}
         self.touch_last=()
+    def analog_scroll(self, source, binding):
+        # Пользовательские интервалы турбо и сочетания сохраняют прежнюю семантику.
+        return (self.profile.smooth_scroll and not self.virtual_layers and source in ("LT","RT")
+                and binding.mode=="turbo" and binding.target in ("WheelUp","WheelDown","WheelLeft","WheelRight")
+                and not binding.repeat_interval_ms and not binding.hold_modifiers)
     def compile_chords(self):
         self.chords=sorted(((s,frozenset(source_buttons(s))) for s in self.bindings if "+" in s),key=lambda item:(-len(item[1]),item[0]))
         self.chord_members=set().union(*(keys for _,keys in self.chords))
@@ -284,6 +292,7 @@ class Engine:
         self.double_active.clear();self.dual_taps.clear();self.dual_kind.clear()
         self.last = None
         self.remainder = [0.,0.]
+        self.scroll_fraction={}
         self.touch_last=()
         if not keep_layers:
             self.active_layer=self.layer_latched=None;self.layer_edges.clear();self.layer_consumed.clear()
@@ -302,6 +311,8 @@ class Engine:
             state=replace(state,left=tuple(clamp(v*g,-1,1) for v,g in zip(state.left,self.profile.left_gain)))
         physical=physical_pressed(state,self.profile.deadzone,self.previous_physical)
         if self.wait_neutral:
+            for source,binding in self.bindings.items():
+                if self.analog_scroll(source,binding) and state.triggers[("LT","RT").index(source)]>.10:physical.add(source)
             self.previous_physical=physical
             self.touch_last=state.touch
             if not physical:self.wait_neutral=False
@@ -328,11 +339,30 @@ class Engine:
             if k in self.pending and k not in self.previous:pressed.add(k)
             self.pending.pop(k,None)
         self.previous_physical=physical
+        # Для аналоговой прокрутки без сочетаний допускаем лёгкое нажатие,
+        # не меняя обычные цифровые назначения и кнопки активации слоя.
+        for source,binding in self.bindings.items():
+            if self.analog_scroll(source,binding) and source not in self.chord_members and not any(source in k for k in self.layer_keys):
+                pressure=state.triggers[("LT","RT").index(source)]
+                if pressure>.10 or source in state.buttons:pressed.add(source)
+                else:pressed.discard(source)
         desired = set()
+        scroll_delta=[0,0]
         actions=[];profile_on=set();sequence_on=set()
         for source,binding in self.bindings.items():
             down = source in pressed
             edge = down and source not in self.previous
+            if self.analog_scroll(source,binding):
+                pressure=clamp(state.triggers[("LT","RT").index(source)],0,1)
+                if source in state.buttons and pressure<=.10:pressure=1.
+                if down and pressure>.10:
+                    speed=1.5+(self.profile.scroll_speed-1.5)*((pressure-.10)/.90)**1.5
+                    units=self.scroll_fraction.get(source,0.)+speed*120*dt
+                    whole=int(units);self.scroll_fraction[source]=units-whole
+                    axis=0 if binding.target in ("WheelLeft","WheelRight") else 1
+                    scroll_delta[axis]+=whole*(1 if binding.target in ("WheelRight","WheelUp") else -1)
+                else:self.scroll_fraction.pop(source,None)
+                continue
             if binding.double_target:
                 # Одиночное нажатие откладываем на окно двойного: короткое
                 # одиночное даёт импульс, долгое удержание остаётся удержанием.
@@ -417,6 +447,7 @@ class Engine:
         for key in sorted(desired-self.active,key=lambda k:(k not in modifiers,k)):
             self.output.key(key,True)
             self.active.add(key)
+        if any(scroll_delta):self.output.scroll(*scroll_delta)
         self.previous = pressed
         mouse_enabled=self.profile.mouse_enabled and not (self.active_layer is not None and any(k.startswith("Right ") for source,b in self.profile.layers[self.active_layer].bindings.items() for k in source_buttons(source) if b.target or b.profile_id or b.sequence or b.double_target))
         if mouse_enabled:

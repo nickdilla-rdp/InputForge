@@ -71,6 +71,10 @@ class SendOutput:
         else:
             extended=KEY_DEFS[name].extended
             self._send(Input(type=1,keyboard=Keyboard(KEYS[name],0,(0 if down else 2)|(1 if extended else 0),0,0)))
+    def scroll(self,dx,dy):
+        # MOUSEEVENTF_(H)WHEEL принимает и высокоточные дельты меньше WHEEL_DELTA.
+        for delta,flag in ((dx,0x1000),(dy,0x800)):
+            if delta:self._send(Input(type=0,mouse=Mouse(0,0,delta & 0xffffffff,flag,0,0)))
     def move(self,dx,dy):
         self._send(Input(type=0,mouse=Mouse(dx,dy,0,1,0,0)))
 
