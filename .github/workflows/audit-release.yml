@@ -8,23 +8,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  pause:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Снять подозрительный релиз с публикации, не удаляя файлы
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release view v0.7.3 --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets
-          gh release edit v0.7.3 --repo "$GITHUB_REPOSITORY" --draft
-          test "$(gh release view v0.7.3 --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
-          echo "v0.7.3 снята с публичной выдачи; исходные файлы сохранены."
   audit:
-    needs: pause
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -39,32 +23,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = "Continue"
-          New-Item -ItemType Directory -Force release,original,driver | Out-Null
-          gh release download v0.7.3 --repo $env:GITHUB_REPOSITORY --dir release --pattern "InputForge*.exe" --pattern "SHA256SUMS.txt"
-          if ($LASTEXITCODE -ne 0) { Write-Warning "Загрузка релиза не завершена; проверьте историю обнаружений Defender." }
-          gh run download 47397506556 --repo $env:GITHUB_REPOSITORY --name InputForge-Windows-x64 --dir original
-          if ($LASTEXITCODE -ne 0) { Write-Warning "Загрузка исходного артефакта не завершена." }
-          try {
-            Invoke-WebRequest -Uri "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" -OutFile "driver/ViGEmBus.exe" -ErrorAction Stop
-          } catch { Write-Warning "Официальный драйвер не загружен: $_" }
-          Get-ChildItem release,original,driver -File | ForEach-Object {
-            try { Get-FileHash $_.FullName -Algorithm SHA256 -ErrorAction Stop } catch { Write-Warning $_ }
-          } | Format-Table -AutoSize
-          if (Test-Path release/SHA256SUMS.txt) { Get-Content release/SHA256SUMS.txt }
-          foreach ($name in @("InputForge.exe","InputForge-Setup-0.7.3-x64.exe")) {
-            if ((Test-Path "release/$name") -and (Test-Path "original/$name")) {
-              $a=(Get-FileHash "release/$name").Hash; $b=(Get-FileHash "original/$name").Hash
-              if ($a -ne $b) { throw "Хеш релиза и исходного артефакта различается: $name" }
-              Write-Host "Совпадает с исходным артефактом: $name"
-              $matches = Get-Content release/SHA256SUMS.txt | Where-Object { $_ -match "^$a  $([regex]::Escape($name))$" }
-              if (-not $matches) { throw "Не совпадает опубликованная контрольная сумма: $name" }
-            }
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path $env:USERPROFILE "Downloads/InputForge-security-audit"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          gh run download 47397506556 --repo $env:GITHUB_REPOSITORY --name InputForge-Windows-x64 --dir $root
+          if ($LASTEXITCODE -ne 0) { throw "Не удалось загрузить оригинальный артефакт" }
+          $driver = Join-Path $root "ViGEmBus.exe"
+          Invoke-WebRequest -Uri "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe" -OutFile $driver
+          # SHA-256 опубликованных assets зафиксированы в логе pause
+          # https://github.com/nickdilla-rdp/InputForge/actions/runs/47400992793
+          $hashes = @{
+            "InputForge-Setup-0.7.3-x64.exe" = "4cb452266044d7ef41f28fbff7b9673a11ec876d2bf4ae6a8808bc0785796c1f"
+            "InputForge.exe" = "261bfb4308ee102e813a885f018e650472c9f42fa42c29314baefe602ed72a0d"
+            "ViGEmBus.exe" = "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a"
           }
-          if (Test-Path driver/ViGEmBus.exe) {
-            if ((Get-FileHash driver/ViGEmBus.exe).Hash -ne "89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A") { throw "Хеш стороннего установщика не совпадает" }
-            Get-AuthenticodeSignature driver/ViGEmBus.exe | Select-Object Status,StatusMessage,SignerCertificate | Format-List
+          foreach ($name in $hashes.Keys) {
+            $actual = (Get-FileHash (Join-Path $root $name)).Hash
+            if ($actual -ne $hashes[$name]) { throw "Хеш не совпадает: $name" }
+            Write-Host "$name SHA256 $actual"
           }
+          Get-AuthenticodeSignature $driver | Select-Object Status,StatusMessage,SignerCertificate | Format-List
       - name: Проверка файлов Microsoft Defender без запуска
         if: always()
         shell: pwsh
@@ -75,16 +53,19 @@ jobs:
           $scanner = Get-ChildItem "$env:ProgramData/Microsoft/Windows Defender/Platform" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName "MpCmdRun.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $scanner) { $scanner=Join-Path $env:ProgramFiles "Windows Defender/MpCmdRun.exe" }
           if (-not (Test-Path $scanner)) { throw "Defender scanner unavailable" }
-          foreach ($folder in @("release","original","driver")) {
-            if (Test-Path $folder) {
-              foreach ($f in Get-ChildItem $folder -File -Filter "*.exe") {
-                Write-Host "Проверка: $($f.FullName)"
-                & $scanner -Scan -ScanType 3 -File $f.FullName
-                Write-Host "Код сканирования: $LASTEXITCODE; файл остался: $(Test-Path $f.FullName)"
-              }
-            }
+          $root = Join-Path $env:USERPROFILE "Downloads/InputForge-security-audit"
+          $failed=$false
+          $files=Get-ChildItem $root -File -Filter "*.exe"
+          if ($files.Count -ne 3) { Write-Warning "Неполная загрузка файлов"; $failed=$true }
+          foreach ($f in $files) {
+            Write-Host "Проверка: $($f.FullName)"
+            $output = & $scanner -Scan -ScanType 3 -File $f.FullName 2>&1
+            $code=$LASTEXITCODE
+            $output | ForEach-Object { Write-Host $_ }
+            Write-Host "Код сканирования: $code; файл остался: $(Test-Path $f.FullName)"
+            if ($code -ne 0 -or ($output -match "skipped") -or -not (Test-Path $f.FullName)) { $failed=$true }
           }
           Get-MpThreat | Select-Object ThreatID,ThreatName,SeverityID,CategoryID,IsActive | Format-List
           Get-MpThreatDetection | Select-Object ThreatID,InitialDetectionTime,Resources,ActionSuccess,RemediationTime | Format-List
-          Get-ChildItem release,original,driver -File -ErrorAction SilentlyContinue | Select-Object Name,Length | Format-Table
-          Write-Host "Нулевой результат на CI не доказывает отсутствие угроз; публикация остаётся приостановлена."
+          if ($failed) { throw "Проверка неполная или обнаружена угроза. Релиз остаётся снятым с публикации." }
+          Write-Host "Отсутствие обнаружений в этой проверке не доказывает отсутствие угроз; публикация остаётся приостановлена."
