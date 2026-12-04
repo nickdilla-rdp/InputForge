@@ -22,7 +22,7 @@ class Calibration(QDialog):
         grid.addWidget(QLabel("Крестовина / POV"),4,0);self.hat=combo_factory();self.hat.addItem("Не используется",-1)
         for i in range(min(device.hats,16)):self.hat.addItem(f"POV {i+1}",i)
         self.hat.setCurrentIndex(max(0,self.hat.findData(self.current.hat)));grid.addWidget(self.hat,4,1)
-        keys=[k for k in BUTTONS if not k.startswith("Left")]
+        keys=[k for k in BUTTONS if not k.startswith(("Left ","Right "))]
         for i,key in enumerate(keys):
             r=6+i//2;col=(i%2)*3
             grid.addWidget(QLabel(host.pad_name(key)),r,col)

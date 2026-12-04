@@ -1,6 +1,6 @@
 #define AppName "InputForge"
 #ifndef AppVersion
-  #define AppVersion "0.5.0"
+  #define AppVersion "0.5.1"
 #endif
 #define AppExeName "InputForge.exe"
 [Setup]

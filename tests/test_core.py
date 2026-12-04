@@ -63,3 +63,46 @@ class CoreTests(unittest.TestCase):
         for t,button in ((0,True),(.05,False),(.15,True),(.25,False),(.6,True),(.8,False)):
             e.tick(State(frozenset({"A"} if button else ())),t)
         self.assertEqual(o.events,[("E",True),("E",False)])
+
+    def test_gamepad_chord_priority_and_release(self):
+        combo=chord_key(("A","LB"))
+        e,o=self.engine({"A":Binding("Space"),"LB":Binding("Shift"),combo:Binding("Ctrl+R")})
+        for t,keys in ((0,{"LB"}),(.03,{"A","LB"}),(.13,{"A"}),(.25,set())):
+            e.tick(State(frozenset(keys)),t)
+        self.assertEqual(o.events,[("Ctrl",True),("R",True),("R",False),("Ctrl",False)])
+    def test_chord_does_not_swallow_short_single(self):
+        e,o=self.engine({"A":Binding("Space"),chord_key(("A","LB")):Binding("R")})
+        for t,keys in ((0,{"A"}),(.05,set()),(.06,set()),(.2,{"A"}),(.31,{"A"}),(.4,set())):
+            e.tick(State(frozenset(keys)),t)
+        self.assertEqual(o.events,[("Space",True),("Space",False),("Space",True),("Space",False)])
+    def test_longest_chord_wins(self):
+        e,o=self.engine({chord_key(("A","B")):Binding("Q"),chord_key(("A","B","X")):Binding("E")})
+        e.tick(State(frozenset({"A","B","X"})),0)
+        self.assertEqual(o.events,[("E",True)])
+    def test_right_stick_directions(self):
+        e,o=self.engine({"Right Up":Binding("Up"),"Right Right":Binding("Right")},mouse_enabled=False)
+        e.tick(State(right=(1,1)),0);e.tick(State(),.01)
+        self.assertEqual(o.events,[("Right",True),("Up",True),("Right",False),("Up",False)])
+    def test_profile_action_releases_outputs_and_waits_for_neutral(self):
+        e,o=self.engine({"A":Binding("Space"),"B":Binding(profile_id="next")})
+        self.assertIsNone(e.tick(State(frozenset({"A"})),0))
+        self.assertEqual(e.tick(State(frozenset({"A","B"})),.1),"next")
+        self.assertEqual(o.events,[("Space",True),("Space",False)])
+        e=Engine(o,Profile(bindings={"B":Binding(profile_id="previous")}),wait_neutral=True)
+        self.assertIsNone(e.tick(State(frozenset({"B"})),.2))
+        self.assertIsNone(e.tick(State(),.3))
+        self.assertEqual(e.tick(State(frozenset({"B"})),.4),"previous")
+    def test_profile_action_modes(self):
+        e,o=self.engine({"A":Binding(mode="long",delay_ms=200,profile_id="next")})
+        self.assertIsNone(e.tick(State(frozenset({"A"})),0))
+        self.assertIsNone(e.tick(State(frozenset({"A"})),.1))
+        self.assertEqual(e.tick(State(frozenset({"A"})),.21),"next")
+        for b in (Binding("Space",profile_id="next"),Binding(mode="turbo",profile_id="next"),Binding(profile_id="bad")):
+            with self.assertRaises(ValueError):b.validate()
+    def test_old_profile_and_chord_roundtrip(self):
+        old=Profile.from_dict({"schema":1,"bindings":{"A":{"target":"Space","mode":"hold","delay_ms":350}}})
+        self.assertEqual(old.bindings["A"].profile_id,"")
+        old.bindings[chord_key(("A","B"))]=Binding(profile_id="next")
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"p.json";old.save(path);self.assertEqual(Profile.load(path),old)
+        with self.assertRaises(ValueError):Profile(bindings={"B+A":Binding("E")}).validate()
