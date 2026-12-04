@@ -29,7 +29,7 @@ def panel(parent,bg=PANEL):
     return tk.Frame(parent,bg=bg,highlightthickness=1,highlightbackground=LINE)
 def flat(parent,text,command,bg=FIELD,fg=FG,**kw):
     b=tk.Button(parent,text=text,command=command,bg=bg,fg=fg,activebackground="#46585a",activeforeground=FG,
-                font=(FONT,10,"bold"),relief="flat",bd=0,highlightthickness=0,padx=12,pady=9,cursor="hand2",**kw)
+                font=(FONT,10,"bold"),relief="flat",bd=0,highlightthickness=0,padx=10,pady=7,cursor="hand2",**kw)
     return b
 def field(parent,var,width=12):
     return tk.Entry(parent,textvariable=var,width=width,bg=FIELD,fg=FG,insertbackground=ACCENT,relief="flat",
@@ -42,7 +42,7 @@ class ControllerCanvas(tk.Canvas):
     RIGHT=[("RT",.78,.05),("RB",.77,.10),("Y",.785,.22),("X",.724,.32),("B",.848,.32),
            ("A",.785,.42),("RS",.64,.52),("Back",.555,.32)]
     def __init__(self,parent,select,mapping):
-        super().__init__(parent,highlightthickness=0,bg=BG,height=430)
+        super().__init__(parent,highlightthickness=0,bg=BG,width=1,height=1)
         self.select=select;self.mapping=mapping;self.state=None;self.selected="A";self.photo=None;self.photo_size=None
         self.original=Image.open(ASSETS/"controller.webp").convert("RGBA")
         self.bind("<Configure>",lambda _:self.draw())
@@ -73,7 +73,7 @@ class ControllerCanvas(tk.Canvas):
             self.create_oval(w/2-r,h*.46-r,w/2+r,h*.46+r,outline="#293637",width=1)
         self.create_text(17,18,text="XINPUT  /  РАСКЛАДКА",anchor="w",fill=MUTED,font=(FONT,9,"bold"))
         self.create_text(w-17,18,text="● ПОДКЛЮЧЁН" if self.state else "○ НЕТ УСТРОЙСТВА",anchor="e",fill=ACCENT if self.state else MUTED,font=(FONT,9,"bold"))
-        margin=max(93,min(118,w*.16));iw=int(min(w-2*margin,h*1.22));ih=int(iw*2/3)
+        margin=max(78,min(104,w*.14));iw=int(min(w-2*margin,h*1.40));ih=int(iw*2/3)
         if iw<50:return
         x0=(w-iw)/2;y0=max(50,(h-ih)/2-7)
         if self.photo_size!=(iw,ih):
@@ -86,7 +86,7 @@ class ControllerCanvas(tk.Canvas):
             for idx,(key,ux,uy) in enumerate(items):
                 endx=x0+ux*iw;endy=y0+uy*ih
                 # Выноски упорядочены независимо от координат, чтобы подписи оставались читаемыми.
-                start_y=max(48,y0-8);end_y=min(h-52,y0+ih+10)
+                start_y=52;end_y=h-61
                 y=start_y+idx*(end_y-start_y)/(len(items)-1);active=key==self.selected;down=key in held
                 color=ACCENT if active or down else "#768d8a";tag="input:"+key
                 edge=margin-6 if side=="left" else w-margin+6
@@ -95,12 +95,12 @@ class ControllerCanvas(tk.Canvas):
                 self.create_oval(endx-5,endy-5,endx+5,endy+5,fill=ACCENT if down else BG,outline=color,width=2,tags=(tag,))
                 x=9 if side=="left" else w-margin+14
                 width=margin-17; fill="#314440" if active else "#222c2f"
-                self.create_rectangle(x,y-15,x+width,y+15,fill=fill,outline=color if active else "#354447",tags=(tag,))
+                self.create_rectangle(x,y-13,x+width,y+13,fill=fill,outline=color if active else "#354447",tags=(tag,))
                 k=DISPLAY_NAMES.get(key,key)
                 self.create_text(x+5,y-5,text=k,anchor="w",fill=FG,font=(FONT,8,"bold"),tags=(tag,))
                 output=display_key(self.mapping(key))
                 if len(output)>14:output=output[:12]+"…"
-                self.create_text(x+5,y+8,text=output,anchor="w",fill=GOLD if output!="—" else MUTED,font=(FONT,8),tags=(tag,))
+                self.create_text(x+5,y+6,text=output,anchor="w",fill=GOLD if output!="—" else MUTED,font=(FONT,8),tags=(tag,))
         # Цифровые направления левого стика также остаются доступны.
         keys=("Left Up","Left Down","Left Left","Left Right");bw=min(74,(w-30)/4)
         left=w/2-2*bw; y=h-22
@@ -116,7 +116,10 @@ class App:
         self.current_state=None;self.last_visual=0.;self.selected="A";self.updating=False
         self.update_busy=False;self.available_update=None;self.events=queue.Queue();self.closed=False
         root.title(f"InputForge | Студия управления · {__version__}")
-        root.geometry("1320x820");root.minsize(1110,700);root.configure(bg=BG)
+        sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
+        width,height=min(1320,max(940,sw-40)),min(820,max(620,sh-90))
+        root.geometry(f"{width}x{height}+{max(10,(sw-width)//2)}+{max(10,(sh-height)//2-12)}")
+        root.minsize(940,620);root.configure(bg=BG)
         try:root.iconbitmap(str(ASSETS/"inputforge.ico"))
         except tk.TclError:pass
         self.path=Path(os.environ.get("LOCALAPPDATA",str(Path.home())))/"InputForge"/"profile.json"
@@ -134,24 +137,24 @@ class App:
         self.rows={k:(tk.StringVar(),tk.StringVar(value="hold")) for k in BUTTONS}
         self.vars={k:tk.DoubleVar() for k in ("deadzone","exponent","sensitivity","turbo_hz")}
         self.vars.update({k:tk.BooleanVar() for k in ("mouse_enabled","invert_y")})
-        self.top=tk.Frame(root,bg=BG);self.top.pack(fill="x",padx=24,pady=(19,12))
+        self.top=tk.Frame(root,bg=BG);self.top.pack(fill="x",padx=18,pady=(14,9))
         brand=tk.Frame(self.top,bg=BG);brand.pack(side="left")
         label(brand,"◆",24,ACCENT,BG,True).pack(side="left",padx=(0,8))
-        label(brand,"INPUTFORGE",19,FG,BG,True).pack(side="left")
+        label(brand,"INPUTFORGE",17,FG,BG,True).pack(side="left")
         self.nav={}
-        nav=tk.Frame(self.top,bg=BG);nav.pack(side="left",padx=30)
+        nav=tk.Frame(self.top,bg=BG);nav.pack(side="left",padx=16)
         for key,text in (("mapping","Раскладка"),("profiles","Профили"),("monitor","Диагностика")):
             b=flat(nav,text,lambda k=key:self.show(k),bg=BG,fg=MUTED);b.pack(side="left",padx=2);self.nav[key]=b
         self.update_btn=flat(self.top,"↻  Обновления",self.check_update,bg=PANEL,fg=ACCENT);self.update_btn.pack(side="right")
         self.run_button=flat(self.top,"▶  Активировать",self.toggle,bg=ACCENT,fg=BG);self.run_button.pack(side="right",padx=10)
-        strip=panel(root);strip.pack(fill="x",padx=24,pady=(0,12))
+        strip=panel(root);strip.pack(fill="x",padx=18,pady=(0,9))
         label(strip,"ПРОФИЛЬ",9,MUTED,bold=True).pack(side="left",padx=(14,9),pady=10)
         field(strip,self.name,16).pack(side="left",pady=7)
         label(strip,"КОНТРОЛЛЕР",9,MUTED,bold=True).pack(side="left",padx=(14,9))
         self.slot_btn=flat(strip,"Слот 1 ▾",self.choose_slot,bg=FIELD);self.slot_btn.pack(side="left",pady=7)
-        self.status_label=label(strip,textvariable=self.status,color=MUTED,bold=True,bg=PANEL);self.status_label.pack(side="right",padx=14)
+        self.status_label=label(strip,textvariable=self.status,color=MUTED,bold=True,bg=PANEL);self.status_label.pack(side="right",padx=10)
         label(strip,textvariable=self.device_status,color=MUTED,bg=PANEL).pack(side="right",padx=12)
-        self.body=tk.Frame(root,bg=BG);self.body.pack(fill="both",expand=True,padx=24)
+        self.body=tk.Frame(root,bg=BG);self.body.pack(fill="both",expand=True,padx=18)
         self.pages={};self.build_mapping();self.build_profiles();self.build_monitor()
         footer=tk.Frame(root,bg=BG);footer.pack(fill="x",padx=24,pady=10)
         label(footer,textvariable=self.note,size=9,color=MUTED,bg=BG,wraplength=980).pack(side="left")
@@ -173,11 +176,11 @@ class App:
             p.pack_forget();self.nav[k].configure(fg=ACCENT if k==id_ else MUTED,bg=FIELD if k==id_ else BG)
         self.pages[id_].pack(fill="both",expand=True)
     def build_mapping(self):
-        p=self.page("mapping");p.columnconfigure(0,minsize=228);p.columnconfigure(1,weight=1);p.columnconfigure(2,minsize=230);p.rowconfigure(0,weight=1)
-        left=panel(p);left.grid(row=0,column=0,sticky="nsew",padx=(0,10));left.grid_propagate(False)
-        label(left,"Настройка стиков",15,FG,bold=True).pack(anchor="w",padx=15,pady=(16,3))
-        label(left,"Мёртвая зона и отклик",9,MUTED).pack(anchor="w",padx=15)
-        self.radial=tk.Canvas(left,bg=PANEL,highlightthickness=0,height=122);self.radial.pack(fill="x",padx=10,pady=(5,4))
+        p=self.page("mapping");p.columnconfigure(0,minsize=208);p.columnconfigure(1,weight=1);p.columnconfigure(2,minsize=212);p.rowconfigure(0,weight=1)
+        left=panel(p);left.grid(row=0,column=0,sticky="nsew",padx=(0,10));left.configure(width=208);left.pack_propagate(False)
+        label(left,"Настройка стиков",15,FG,bold=True).pack(anchor="w",padx=12,pady=(12,3))
+        label(left,"Мёртвая зона и отклик",9,MUTED).pack(anchor="w",padx=12)
+        self.radial=tk.Canvas(left,bg=PANEL,highlightthickness=0,width=1,height=104);self.radial.pack(fill="x",padx=10,pady=(5,4))
         self.radial.bind("<Configure>",lambda _:self.draw_radial())
         self.slider(left,"Мёртвая зона","deadzone",0,.95,.01)
         self.slider(left,"Кривая отклика","exponent",.25,4,.05)
@@ -185,39 +188,39 @@ class App:
         self.slider(left,"Частота турбо, Гц","turbo_hz",1,20,1)
         self.toggle_control(left,"Правый стик → мышь","mouse_enabled")
         self.toggle_control(left,"Инверсия оси Y","invert_y")
-        flat(left,"Сбросить настройки",self.reset_sticks,bg=FIELD,fg=MUTED).pack(side="bottom",fill="x",padx=14,pady=12)
+        flat(left,"Сбросить настройки",self.reset_sticks,bg=FIELD,fg=MUTED).pack(side="bottom",fill="x",padx=10,pady=12)
         center=panel(p,bg=BG);center.grid(row=0,column=1,sticky="nsew",padx=(0,10))
         self.diagram=ControllerCanvas(center,self.select_binding,lambda k:self.rows[k][0].get());self.diagram.pack(fill="both",expand=True)
-        right=panel(p);right.grid(row=0,column=2,sticky="nsew");right.grid_propagate(False)
-        label(right,"Назначение",15,FG,bold=True).pack(anchor="w",padx=15,pady=(16,3))
-        label(right,"Выбери кнопку на геймпаде",9,MUTED).pack(anchor="w",padx=15)
+        right=panel(p);right.grid(row=0,column=2,sticky="nsew");right.configure(width=212);right.pack_propagate(False)
+        label(right,"Назначение",15,FG,bold=True).pack(anchor="w",padx=12,pady=(12,3))
+        label(right,"Выбери кнопку на геймпаде",9,MUTED).pack(anchor="w",padx=12)
         self.selected_label=tk.StringVar(value="A");self.edit_target=tk.StringVar();self.edit_mode=tk.StringVar(value="hold")
-        selected=tk.Frame(right,bg=CARD);selected.pack(fill="x",padx=14,pady=16)
+        selected=tk.Frame(right,bg=CARD);selected.pack(fill="x",padx=10,pady=10)
         label(selected,"ВХОД",9,MUTED,CARD,True).pack(anchor="w",padx=10,pady=(10,2))
         label(selected,textvariable=self.selected_label,size=22,color=ACCENT,bg=CARD,bold=True).pack(anchor="w",padx=10,pady=(0,10))
-        label(right,"КЛАВИША / СОЧЕТАНИЕ",9,MUTED,bold=True).pack(anchor="w",padx=15,pady=(0,5))
-        edit=tk.Frame(right,bg=PANEL);edit.pack(fill="x",padx=14)
+        label(right,"КЛАВИША / КОМБИНАЦИЯ",8,MUTED,bold=True).pack(anchor="w",padx=12,pady=(0,5))
+        edit=tk.Frame(right,bg=PANEL);edit.pack(fill="x",padx=10)
         self.target_field=field(edit,self.edit_target,11);self.target_field.pack(side="left",fill="x",expand=True)
         self.pick_btn=flat(edit,"▾",self.choose_target,bg=FIELD);self.pick_btn.configure(padx=8);self.pick_btn.pack(side="left",padx=(4,0),fill="y")
-        label(right,"Пример: Ctrl+R",9,MUTED).pack(anchor="w",padx=15,pady=(4,15))
-        label(right,"РЕЖИМ СРАБАТЫВАНИЯ",9,MUTED,bold=True).pack(anchor="w",padx=15,pady=(0,5))
+        label(right,"Пример: Ctrl+R",9,MUTED).pack(anchor="w",padx=12,pady=(4,9))
+        label(right,"РЕЖИМ СРАБАТЫВАНИЯ",8,MUTED,bold=True).pack(anchor="w",padx=12,pady=(0,5))
         self.mode_btns={}
         for mode in MODES:
-            b=flat(right,MODE_NAMES[mode],lambda m=mode:self.edit_mode.set(m),bg=FIELD);b.pack(fill="x",padx=14,pady=3);self.mode_btns[mode]=b
-        flat(right,"Очистить назначение",lambda:self.edit_target.set(""),bg=PANEL,fg=MUTED).pack(fill="x",padx=14,pady=(12,6))
+            b=flat(right,MODE_NAMES[mode],lambda m=mode:self.edit_mode.set(m),bg=FIELD);b.pack(fill="x",padx=10,pady=3);self.mode_btns[mode]=b
+        flat(right,"Очистить назначение",lambda:self.edit_target.set(""),bg=PANEL,fg=MUTED).pack(fill="x",padx=10,pady=(7,4))
         self.edit_target.trace_add("write",self.edit_changed);self.edit_mode.trace_add("write",self.edit_changed)
-        label(right,textvariable=self.binding_count,color=ACCENT,size=10,bold=True).pack(side="bottom",anchor="w",padx=15,pady=(0,18))
+        label(right,textvariable=self.binding_count,color=ACCENT,size=10,bold=True).pack(side="bottom",anchor="w",padx=12,pady=(0,18))
     def slider(self,parent,title,key,low,high,step):
-        row=tk.Frame(parent,bg=PANEL);row.pack(fill="x",padx=14,pady=(5,0))
+        row=tk.Frame(parent,bg=PANEL);row.pack(fill="x",padx=10,pady=(5,0))
         label(row,title,9).pack(side="left")
         value=tk.StringVar(value="");label(row,textvariable=value,size=9,color=ACCENT,bold=True).pack(side="right")
         var=self.vars[key]
         var.trace_add("write",lambda *_,v=var,s=value,step=step:(s.set(f"{v.get():.2f}" if step<1 else str(round(v.get()))),self.draw_radial()))
         tk.Scale(parent,variable=var,from_=low,to=high,resolution=step,orient="horizontal",showvalue=False,
                  bg=PANEL,fg=ACCENT,troughcolor=FIELD,activebackground=ACCENT,highlightthickness=0,bd=0,
-                 sliderrelief="flat",sliderlength=14,width=9).pack(fill="x",padx=14)
+                 sliderrelief="flat",sliderlength=14,width=9).pack(fill="x",padx=10)
     def toggle_control(self,parent,text,key):
-        b=flat(parent,text,lambda:self.vars[key].set(not self.vars[key].get()),bg=CARD,fg=MUTED);b.pack(fill="x",padx=14,pady=3)
+        b=flat(parent,text,lambda:self.vars[key].set(not self.vars[key].get()),bg=CARD,fg=MUTED);b.pack(fill="x",padx=10,pady=3)
         def sync(*_):b.configure(text=("●  " if self.vars[key].get() else "○  ")+text,fg=ACCENT if self.vars[key].get() else MUTED)
         self.vars[key].trace_add("write",sync);sync()
     def reset_sticks(self):
@@ -274,22 +277,22 @@ class App:
         label(card,"Профили управления",24,FG,bold=True).pack(anchor="w",padx=22,pady=(22,8))
         label(card,"Сохраняй свои назначения и переноси их между компьютерами.",11,MUTED).pack(anchor="w",padx=22)
         box=tk.Frame(card,bg=CARD);box.pack(fill="x",padx=22,pady=24)
-        label(box,"Текущий профиль",13,FG,CARD,True).pack(side="left",padx=15,pady=18)
+        label(box,"Текущий профиль",13,FG,CARD,True).pack(side="left",padx=12,pady=18)
         field(box,self.name,24).pack(side="left")
-        flat(box,"Сохранить",self.save,bg=ACCENT,fg=BG).pack(side="right",padx=15)
+        flat(box,"Сохранить",self.save,bg=ACCENT,fg=BG).pack(side="right",padx=12)
         for text,desc,action in (("Импорт профиля","Загрузить настройки из JSON-файла.",self.load),
                                  ("Экспорт профиля","Сохранить отдельную копию настроек.",self.export),
                                  ("Восстановить по умолчанию","Вернуть исходную раскладку.",self.defaults)):
             row=tk.Frame(card,bg=CARD);row.pack(fill="x",padx=22,pady=5)
-            descbox=tk.Frame(row,bg=CARD);descbox.pack(side="left",padx=14,pady=12)
+            descbox=tk.Frame(row,bg=CARD);descbox.pack(side="left",padx=10,pady=12)
             label(descbox,text,12,FG,CARD,True).pack(anchor="w");label(descbox,desc,10,MUTED,CARD).pack(anchor="w")
-            flat(row,text,action,bg=FIELD).pack(side="right",padx=14)
+            flat(row,text,action,bg=FIELD).pack(side="right",padx=10)
     def build_monitor(self):
         p=self.page("monitor");card=panel(p);card.pack(fill="both",expand=True)
         label(card,"Диагностика контроллера",24,FG,bold=True).pack(anchor="w",padx=22,pady=(22,6))
         label(card,"Данные XInput в реальном времени",11,MUTED).pack(anchor="w",padx=22)
         label(card,textvariable=self.live,size=13,color=ACCENT,justify="left").pack(anchor="w",padx=22,pady=18)
-        self.monitor_canvas=tk.Canvas(card,bg=PANEL,highlightthickness=0);self.monitor_canvas.pack(fill="both",expand=True,padx=20,pady=16)
+        self.monitor_canvas=tk.Canvas(card,bg=PANEL,highlightthickness=0);self.monitor_canvas.pack(fill="both",expand=True,padx=20,pady=10)
         self.monitor_canvas.bind("<Configure>",lambda _:self.draw_monitor())
     def draw_monitor(self):
         c=self.monitor_canvas;c.delete("all");w=c.winfo_width();h=c.winfo_height()

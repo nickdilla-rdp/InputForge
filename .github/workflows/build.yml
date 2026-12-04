@@ -96,3 +96,23 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "InputForge $TAG — предварительная версия" \
             --notes "Бесплатная предварительная версия для Windows 10/11 x64. Новый русскоязычный интерфейс, объёмная схема контроллера, встроенный механизм обновления, установщик с выбором папки. Поддержка XInput → клавиатура и мышь. Виртуальный контроллер пока не реализован. Пройдены автоматические тесты и проверка установки на Windows. Совместимость с реальным оборудованием требует тестирования. Файлы пока не имеют цифровой подписи; скачивайте только из данного репозитория. SHA256SUMS.txt содержит контрольные суммы."
+  verify-update:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Проверка обновления предыдущего релиза
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = $PWD.Path
+          python tests/integration_update_windows.py
