@@ -2,7 +2,7 @@
 from PySide6.QtCore import Qt, QRectF, QPointF, QSize, QEvent
 from PySide6.QtGui import QColor,QFont,QIcon,QPainter,QPen,QPixmap,QPolygonF
 from PySide6.QtWidgets import (QApplication,QDialog,QFrame,QGridLayout,QHBoxLayout,QLabel,QLineEdit,
-    QPushButton,QScrollArea,QToolButton,QVBoxLayout,QWidget)
+    QPushButton,QScrollArea,QToolButton,QVBoxLayout,QWidget,QSizePolicy)
 from .keydefs import TARGETS,GROUPS,KEY_DEFS,MOUSE,cap,title,group,native_key
 
 ACCENT="#79e6ce"; INK="#d8ece8"; BORDER="#526562"
@@ -64,6 +64,9 @@ def icon(key,device="target"):
             else:
                 line(28,18,38,18)
                 if key=="VolumeUp":line(33,13,33,23)
+        elif len(key)==1 and key.isalpha():
+            glyph(key,QRectF(4,3,24,23),INK,13)
+            glyph(title(key).split(" / ")[-1],QRectF(22,16,23,17),ACCENT,10)
         else:glyph(cap(key).strip(),rect,INK,12 if len(cap(key))<=4 else 9)
     p.end();return QIcon(pix)
 
@@ -115,8 +118,8 @@ class KeyPicker(QDialog):
         help=QLabel("Нажимайте клавиши, чтобы добавить их в сочетание. Повторный выбор удаляет клавишу. Все выбранные действия выполняются одновременно.");help.setWordWrap(True);help.setObjectName("muted");l.addWidget(help)
         selected=QFrame();selected.setObjectName("soft");sl=QVBoxLayout(selected);sl.setContentsMargins(12,9,12,9);sl.setSpacing(5)
         self.chosen=QLabel();self.chosen.setWordWrap(True);self.chosen.setObjectName("accent");sl.addWidget(self.chosen)
-        self.selected_scroll=QScrollArea();self.selected_scroll.setWidgetResizable(True);self.selected_scroll.setFixedHeight(60)
-        self.selected_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.selected_box=QWidget();self.selected_layout=QHBoxLayout(self.selected_box);self.selected_layout.setContentsMargins(0,0,0,0);self.selected_scroll.setWidget(self.selected_box);sl.addWidget(self.selected_scroll);l.addWidget(selected)
+        self.selected_scroll=QScrollArea();self.selected_scroll.setObjectName("selectionscroll");self.selected_scroll.setWidgetResizable(True);self.selected_scroll.setFixedHeight(60)
+        self.selected_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.selected_box=QWidget();self.selected_box.setObjectName("selectionstrip");self.selected_layout=QHBoxLayout(self.selected_box);self.selected_layout.setContentsMargins(0,0,0,0);self.selected_scroll.setWidget(self.selected_box);sl.addWidget(self.selected_scroll);l.addWidget(selected)
         top=QHBoxLayout();self.search=QLineEdit();self.search.setPlaceholderText("Поиск: Win, громкость, F24, мышь…");self.search.textChanged.connect(self.rebuild);top.addWidget(self.search,1)
         rec=QPushButton("Записать с клавиатуры");rec.clicked.connect(self.record);top.addWidget(rec)
         clear=QPushButton("Очистить");clear.clicked.connect(self.clear);top.addWidget(clear);l.addLayout(top)
@@ -137,7 +140,7 @@ class KeyPicker(QDialog):
         query=self.search.text().strip().casefold()
         for g,b in self.tabs.items():b.setChecked(g==self.category and not query)
         old=self.scroll.takeWidget()
-        if old:old.deleteLater()
+        if old:old.hide();old.deleteLater()
         content=QWidget();layout=QVBoxLayout(content);layout.setContentsMargins(0,4,0,4);layout.setSpacing(5);self.buttons={}
         if query:
             keys=[k for k in TARGETS if query in " ".join((k,cap(k),title(k),group(k))).casefold()]
@@ -155,8 +158,8 @@ class KeyPicker(QDialog):
                 if full:
                     b.setText(title(k) if len(title(k))<=24 else title(k)[:22]+"…");b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon);b.setMinimumHeight(54);b.setMinimumWidth(105)
                 else:
-                    b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly);b.setFixedHeight(37);b.setMinimumWidth(43)
-                b.clicked.connect(lambda _,k=k:self.toggle(k));line.addWidget(b,5 if k=="Space" and not full else 1);self.buttons[k]=b
+                    b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly);b.setFixedHeight(37);b.setMinimumWidth(43);b.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+                b.clicked.connect(lambda _,k=k:self.toggle(k));line.addWidget(b,(5 if k=="Space" else 2 if k in ("Shift","RShift","Backspace","Tab","CapsLock","Enter") else 1) if not full else 1);self.buttons[k]=b
             if not full and self.category!="Клавиатура":line.addStretch(5)
             layout.addLayout(line)
         layout.addStretch();self.scroll.setWidget(content)
@@ -172,7 +175,7 @@ class KeyPicker(QDialog):
         self.chosen.setText("Сочетание: "+summary(self.keys))
         while self.selected_layout.count():
             item=self.selected_layout.takeAt(0)
-            if item.widget():item.widget().deleteLater()
+            if item.widget():item.widget().hide();item.widget().setParent(None);item.widget().deleteLater()
         for k in self.keys:
             b=QPushButton(compact_name(k)+"  ×");b.setIcon(icon(k));b.setIconSize(QSize(32,24));b.setToolTip("Удалить "+title(k));b.clicked.connect(lambda _,k=k:self.toggle(k));self.selected_layout.addWidget(b)
         if not self.keys:self.selected_layout.addWidget(QLabel("Пока ничего не выбрано"))

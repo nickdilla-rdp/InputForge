@@ -64,6 +64,7 @@ QToolButton#keycap {background:#252e30;border:1px solid #344043;border-radius:6p
 QToolButton#keycap:hover {background:#344344;border-color:#5c837e;}
 QToolButton#keycap:checked {background:#26413d;border:1px solid #79e6ce;color:#79e6ce;}
 QScrollArea,QScrollArea > QWidget > QWidget {background:#101415;}
+QScrollArea#selectionscroll,QScrollArea#selectionscroll > QWidget,QWidget#selectionstrip {background:#20282a;}
 QLabel {background:transparent;}
 
 QListWidget::item {padding:12px;border-radius:7px;}
@@ -253,12 +254,12 @@ class App(QMainWindow):
         c.addLayout(grid)
         w,e=card(16);w.setMinimumWidth(245);w.setMaximumWidth(330);l.addWidget(w,2)
         e.addWidget(label("Назначение","eyebrow"));source=row(6);self.selected_icon=QLabel();source.addWidget(self.selected_icon);self.selected_title=label("A","title",True);source.addWidget(self.selected_title,1);e.addLayout(source)
-        e.addWidget(label("Что должна делать кнопка?","heading",True))
+        e.addWidget(label("Действие кнопки","heading",True))
         self.target_value=""
         self.target_icons=QHBoxLayout();self.target_icons.setSpacing(4);e.addLayout(self.target_icons)
         self.target_caption=label("Не назначено","accent",True);e.addWidget(self.target_caption)
-        e.addWidget(button("Выбрать клавиши и мышь…",self.pick,"primary"))
-        e.addWidget(label("Выберите одну клавишу или добавьте несколько в сочетание.","muted",True))
+        e.addWidget(button("Выбрать назначение…",self.pick,"primary"))
+        e.addWidget(label("Клавиатура, мышь или сочетание.","muted",True))
         e.addSpacing(4);e.addWidget(label("Когда срабатывает","eyebrow"))
         self.mode=Combo()
         for k,(t,_) in MODES.items():self.mode.addItem(t,k)
@@ -279,7 +280,7 @@ class App(QMainWindow):
         self.target_caption.setText(output(self.target_value))
         while self.target_icons.count():
             item=self.target_icons.takeAt(0)
-            if item.widget():item.widget().deleteLater()
+            if item.widget():item.widget().hide();item.widget().setParent(None);item.widget().deleteLater()
         for k in keys[:5]:
             w=QLabel();w.setPixmap(icon(k).pixmap(QSize(40,30)));w.setToolTip(compact_name(k));self.target_icons.addWidget(w)
         if len(keys)>5:self.target_icons.addWidget(label(f"+{len(keys)-5}","muted"))
@@ -531,10 +532,10 @@ def main():
                 picker.search.setText("громкость");app.processEvents();assert "VolumeUp" in picker.buttons
                 picker.search.clear();picker.change("Медиа и система");app.processEvents()
                 if "--screenshot" in sys.argv:
-                    picker.keys=["Win","R"];picker.change("Клавиатура");picker.refresh();app.processEvents()
+                    picker.keys=["Win","R"];picker.change("Клавиатура");picker.refresh();app.sendPostedEvents();app.processEvents()
                     assert picker.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-keypicker.png")))
                 picker.close();shiboken6.delete(picker);app.processEvents()
-                win.set_target("Win+R");assert win.binding("A").target=="Win+R";win.set_target("Space")
+                win.set_target("Win+R");assert win.binding("A").target=="Win+R";win.set_target("Space");win.save()
                 if "--screenshot" in sys.argv:
                     assert win.grab().save(sys.argv[sys.argv.index("--screenshot")+1])
                 assert not win.diagram.pix.isNull(),"Изображение контроллера не загрузилось"
