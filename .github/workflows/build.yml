@@ -22,6 +22,11 @@ jobs:
       - name: Проверка интерфейса
         timeout-minutes: 2
         run: python launch.py --smoke-test --screenshot InputForge-preview.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InputForge-preview
+          path: InputForge-preview.png
+          if-no-files-found: error
       - name: Сборка переносимой версии
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name InputForge --icon assets/inputforge.ico --add-data "assets/inputforge.ico;assets" --add-data "assets/controller.webp;assets" --add-data "licenses;licenses" launch.py
       - name: Сборка установщика
@@ -44,17 +49,18 @@ jobs:
           if (-not (Test-Path $exe)) { throw "Custom destination was not used" }
           python -c "import sys; from inputforge.updater import installed_at; assert installed_at(sys.argv[1])" "$exe"
           if ($LASTEXITCODE -ne 0) { throw "Не удалось определить установленную версию" }
+          $env:INPUTFORGE_SMOKE_LOG = Join-Path $env:RUNNER_TEMP 'inputforge-smoke.log'
+          $env:QT_DEBUG_PLUGINS = '1'
           $p = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Packaged app smoke test failed: $($p.ExitCode)" }
+          if (Test-Path $env:INPUTFORGE_SMOKE_LOG) { Get-Content $env:INPUTFORGE_SMOKE_LOG -Encoding UTF8 }
+          if ($p.ExitCode -ne 0) {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Where-Object {$_.Message -match 'InputForge'} | Select-Object -First 5 | Format-List
+            throw "Packaged app smoke test failed: $($p.ExitCode)"
+          }
           $uninstall = Get-ChildItem "$target\unins*.exe" | Select-Object -First 1
           $p = Start-Process -FilePath $uninstall.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
           if (Test-Path $exe) { throw "Uninstall did not remove the application" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: InputForge-preview
-          path: InputForge-preview.png
-          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: InputForge-Windows-x64

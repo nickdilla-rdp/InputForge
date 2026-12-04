@@ -8,7 +8,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
+from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, qInstallMessageHandler
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QRadialGradient, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
     QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget, QComboBox, QLineEdit, QSlider, QSpinBox,
@@ -426,18 +426,37 @@ class App(QMainWindow):
         self.stop();self.timer.stop();self.event_timer.stop();event.accept()
 
 def main():
+    # При проверке упакованного EXE сохраняем сообщения Qt даже без консоли.
+    diagnostics=os.environ.get("INPUTFORGE_SMOKE_LOG") if "--smoke-test" in sys.argv else None
+    if diagnostics:
+        import faulthandler
+        logfile=open(diagnostics,"w",encoding="utf-8",buffering=1)
+        faulthandler.enable(file=logfile,all_threads=True)
+        def qt_message(kind,context,message):
+            logfile.write(str(message)+"\n")
+        qInstallMessageHandler(qt_message)
+        logfile.write("Начало проверки Qt\n")
+    if getattr(sys,"frozen",False):
+        plugins=Path(sys._MEIPASS)/"PySide6"/"plugins"
+        if plugins.is_dir():
+            os.environ["QT_PLUGIN_PATH"]=str(plugins)
+            os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"]=str(plugins/"platforms")
     if "--apply-update" in sys.argv:
         try:updater.apply_worker(sys.argv[sys.argv.index("--apply-update")+1])
         except Exception as exc:
             a=QApplication(sys.argv);QMessageBox.critical(None,"Ошибка обновления",str(exc));raise SystemExit(1)
         return
     app=QApplication(sys.argv);app.setStyle("Fusion");app.setStyleSheet(CSS)
+    if diagnostics:logfile.write("QApplication создано\n")
     smoke="--smoke-test" in sys.argv;win=App(smoke);win.show();app.processEvents()
+    if diagnostics:logfile.write("Окно открыто\n")
     if smoke:
         win.select("RT");win.target.setCurrentText("Mouse1");assert win.binding("RT").target=="Mouse1"
         for page in range(1,5):win.show_page(page);app.processEvents()
         win.show_page(0);win.select("A");app.processEvents()
         if "--screenshot" in sys.argv:
             assert win.grab().save(sys.argv[sys.argv.index("--screenshot")+1])
-        win.close();return
+        win.close();app.processEvents()
+        if diagnostics:logfile.write("Проверка завершена\n")
+        return
     sys.exit(app.exec())
