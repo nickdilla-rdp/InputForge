@@ -1,4 +1,6 @@
 import struct
+import re
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -19,6 +21,28 @@ class Transport:
         self.closed = True
 
 class PadTests(unittest.TestCase):
+    def test_descriptor_matches_report(self):
+        source = (Path(__file__).resolve().parents[1] / "driver" / "descriptor.h").read_text()
+        descriptor = bytes(int(v,16) for v in re.findall(r"0x[0-9A-Fa-f]+", source))
+        # Parse HID short items: record Input fields and report ID.
+        size = count = report_id = 0
+        inputs = []
+        i = 0
+        while i < len(descriptor):
+            prefix = descriptor[i]
+            i += 1
+            length = (0,1,2,4)[prefix & 3]
+            value = int.from_bytes(descriptor[i:i+length], "little")
+            i += length
+            tag = prefix & 0xfc
+            if tag == 0x74: size = value
+            elif tag == 0x94: count = value
+            elif tag == 0x84: report_id = value
+            elif tag == 0x80: inputs.append((size,count,value))
+        self.assertEqual(report_id,1)
+        self.assertEqual(inputs,[(1,16,2),(4,1,0x42),(4,1,3),(16,4,2),(8,2,2)])
+        self.assertEqual(1 + sum(a*b for a,b,_ in inputs)//8, REPORT_FORMAT.size)
+
     def test_neutral(self):
         self.assertEqual(len(NEUTRAL),14)
         self.assertEqual(encode_report(state()),NEUTRAL)

@@ -5,6 +5,7 @@ on:
       - 'driver/**'
       - 'inputforge/native_pad.py'
       - 'tests/test_native_pad.py'
+      - 'tests/integration_native_pad_windows.py'
       - '.github/workflows/native-driver.yml'
   workflow_dispatch:
 permissions:
@@ -33,6 +34,11 @@ jobs:
         working-directory: driver
         shell: pwsh
         run: |
+          $stamp = Get-ChildItem packages -Filter stampinf.exe -Recurse -File | Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Select-Object -First 1
+          if (-not $stamp) { $stamp = Get-ChildItem packages -Filter stampinf.exe -Recurse -File | Select-Object -First 1 }
+          if (-not $stamp) { throw "В пакете WDK не найден stampinf.exe" }
+          Write-Host "WDK tools: $($stamp.DirectoryName)"
+          $env:PATH = "$($stamp.DirectoryName);$env:PATH"
           msbuild InputForgePad.vcxproj /t:Build /m /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off
           if ($LASTEXITCODE -ne 0) { throw "MSBuild: $LASTEXITCODE" }
           $driver = Get-Item out/InputForgePad.sys -ErrorAction Stop
