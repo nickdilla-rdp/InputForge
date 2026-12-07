@@ -1,6 +1,6 @@
 """Проверка экспериментального XUSB через системный xinput1_4.dll в отдельной VM.
 
-Требуется установленный разрешённый InputForge Pad ABI 2. Тест не устанавливает
+Требуется установленный разрешённый InputForge Pad ABI 3. Тест не устанавливает
 драйвер и не отключает защиту. Не запускается на GitHub hosted runner.
 """
 import argparse
@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from inputforge.core import Binding, Profile, State
-from inputforge.native_pad import NativePad, WindowsTransport, START, REPORT, STOP, NEUTRAL
+from inputforge.native_pad import NativePad, WindowsTransport, START, REPORT, STOP, NEUTRAL, FEEDBACK
 from inputforge.virtual import VirtualEngine
 from inputforge.windows import XInput, XState, MASKS
 from integration_native_pad_windows import wait_for
@@ -80,12 +80,23 @@ def test():
         must_reject(lambda: other.call(REPORT, NEUTRAL), "Чужая запись принята")
         must_reject(lambda: other.call(STOP), "Чужой STOP принят")
         must_reject(lambda: pad.transport.call(REPORT, b"\x01"), "Короткий отчёт принят")
+        must_reject(lambda: other.call(FEEDBACK, size=2), "Чужой FEEDBACK принят")
+        # Проверка через системную XInputSetState, не имитация ответа драйвера.
+        verify(State(), "нейтраль перед вибрацией")
+        assert xinput.rumble(slot, 32768, 65535), "XInputSetState не принял команду"
+        wait_for(lambda: pad.feedback_state[0] > 30000 and pad.feedback_state[1] > 65000,
+                 "два независимых мотора", .9)
+        assert xinput.rumble(slot, 0, 0), "Не удалось остановить вибрацию"
+        wait_for(lambda: pad.feedback_state == (0,0,None), "остановка вибрации", .9)
         # Реальный движок InputForge с тем же контрактом профиля Xbox.
         engine = VirtualEngine(pad, Profile(output_mode="xbox", virtual_bindings={"A":Binding("V:B")}))
         engine.tick(State(frozenset(("A",)),right=(0,1)), time.monotonic())
         wait_for(lambda: sample() and sample().buttons == frozenset(("B",)) and sample().right[1] > .99,
                  "движок: A → B, правый стик вверх", .9)
+        assert xinput.rumble(slot, 65535, 0)
+        wait_for(lambda: pad.feedback_state[0] > 65000, "вибрация перед watchdog", .9)
         wait_for(lambda: sample() == State(), "watchdog освобождает все кнопки и оси", 4)
+        assert pad.feedback_state == (0,0,None), "watchdog не сбросил моторы"
         if other is not None:
             other.close()
             other = None

@@ -67,6 +67,19 @@ class SDLTests(unittest.TestCase):
         finally:
             self.assertEqual(s.JoystickDetachVirtual(i),0);s.scan()
         self.assertIsNone(s.read(d,RawLayout.default(d)))
+    def test_fenced_scan_never_opens_new_virtual(self):
+        s=self.sdl;i,d,joy=self.attach(1,21)
+        j=s.JoystickAttachVirtual(1,6,21,1)
+        self.assertGreaterEqual(j,0)
+        new_key=f"sdl:{s.JoystickGetDeviceInstanceID(j)}"
+        try:
+            self.assertEqual([x.id for x in s.scan({d.id})],[d.id])
+            self.assertNotIn(new_key,s.opened)
+            self.assertEqual(s.scan(set()),[])
+            self.assertNotIn(d.id,s.opened)
+        finally:
+            s.JoystickDetachVirtual(j);s.JoystickDetachVirtual(i);s.scan()
+
     def test_raw_virtual(self):
         s=self.sdl;i,d,joy=self.attach(0,14)
         try:
@@ -85,3 +98,16 @@ class TriggerCalibrationTests(unittest.TestCase):
         s=layout.validate().state(RawSample((0,0,0,0,0.,0.),frozenset((0,)),()))
         self.assertEqual(s.triggers,(.5,.5));self.assertNotIn("LT",s.buttons)
         with self.assertRaises(ValueError):RawLayout(trigger_axes=(0,-1),trigger_rest=(0,0),trigger_full=(0,1)).validate()
+
+class FencedControllerTests(unittest.TestCase):
+    def test_no_reusable_slot_fallback(self):
+        from unittest.mock import Mock
+        c = Controllers.__new__(Controllers)
+        c.sdl = Mock()
+        c.sdl.scan.return_value = []
+        c.xinput = Mock()
+        c.winmm = Mock()
+        self.assertEqual(c.scan(frozenset({"sdl:1"})),[])
+        c.sdl.scan.assert_called_once_with(frozenset({"sdl:1"}))
+        c.xinput.read.assert_not_called()
+        c.winmm.scan.assert_not_called()

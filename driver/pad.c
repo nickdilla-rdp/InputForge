@@ -11,6 +11,7 @@ static const GUID IfXusbInterface = {0xec87f1e3, 0xc13b, 0x4100, {0xb5,0xf7,0x8b
 DECLARE_CONST_UNICODE_STRING(IfXusbReference, L"xusb");
 
 C_ASSERT(sizeof(IF_PAD_REPORT) == 14);
+C_ASSERT(sizeof(IF_PAD_FEEDBACK) == 2);
 
 typedef struct _PAD_CONTEXT {
     WDFWAITLOCK Lock;
@@ -25,8 +26,16 @@ typedef struct _PAD_CONTEXT {
     IF_PAD_REPORT Latest;
     ULONG Packet;
     UCHAR Led;
+    IF_PAD_FEEDBACK Feedback;
+    WDFFILEOBJECT FeedbackOwner;
+    ULONG XusbEpoch;
 } PAD_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(PAD_CONTEXT, PadContext)
+typedef struct _PAD_FILE_CONTEXT {
+    BOOLEAN Control;
+    ULONG Epoch;
+} PAD_FILE_CONTEXT;
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(PAD_FILE_CONTEXT, PadFileContext)
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD PadAdd;
@@ -76,6 +85,8 @@ static VOID StopPad(WDFDEVICE device, PAD_CONTEXT *ctx)
         ctx->Vhf = NULL;
     }
     ctx->NeedsNeutral = FALSE;
+    RtlZeroMemory(&ctx->Feedback, sizeof(ctx->Feedback));
+    ctx->FeedbackOwner = NULL;
 }
 
 static NTSTATUS StartPad(WDFDEVICE device, PAD_CONTEXT *ctx)
@@ -117,11 +128,17 @@ static NTSTATUS StartXusb(WDFDEVICE device, PAD_CONTEXT *ctx)
     ctx->Latest.hat = 8;
     ctx->Packet = 0;
     ctx->Led = 0;
+    RtlZeroMemory(&ctx->Feedback, sizeof(ctx->Feedback));
+    ctx->FeedbackOwner = NULL;
     if (!ctx->XusbRegistered) {
         status = WdfDeviceCreateDeviceInterface(device, &IfXusbInterface, &IfXusbReference);
         if (!NT_SUCCESS(status)) return status;
         ctx->XusbRegistered = TRUE;
     }
+    ++ctx->XusbEpoch;
+    ctx->LastReport = KeQueryInterruptTime();
+    ctx->NeedsNeutral = TRUE;
+    WdfTimerStart(ctx->Timer, WDF_REL_TIMEOUT_IN_MS(1000));
     ctx->Xusb = TRUE;
     WdfDeviceSetDeviceInterfaceState(device, &IfXusbInterface, &IfXusbReference, TRUE);
     return STATUS_SUCCESS;
@@ -130,26 +147,21 @@ static NTSTATUS StartXusb(WDFDEVICE device, PAD_CONTEXT *ctx)
 /* The root control link has an empty filename; the XUSB interface is a
  * separate reference string. Only the owner of the private session writes
  * reports. XInput consumers may open concurrently, never own the session. */
-static BOOLEAN IsControl(WDFFILEOBJECT file)
-{
-    PCUNICODE_STRING name;
-    if (file == NULL) return FALSE;
-    name = WdfFileObjectGetFileName(file);
-    return name != NULL && name->Length == 0;
-}
-
 VOID PadOpen(WDFDEVICE device, WDFREQUEST request, WDFFILEOBJECT file)
 {
     PAD_CONTEXT *ctx = PadContext(device);
     NTSTATUS status = STATUS_DEVICE_NOT_CONNECTED;
     WdfWaitLockAcquire(ctx->Lock, NULL);
     if (!ctx->Removing && file != NULL) {
-        if (IsControl(file)) status = STATUS_SUCCESS;
-        else if (ctx->Xusb) {
-            DECLARE_CONST_UNICODE_STRING(path, L"\\xusb");
-            PCUNICODE_STRING filename = WdfFileObjectGetFileName(file);
-            if (filename != NULL && RtlEqualUnicodeString(filename, &path, TRUE))
-                status = STATUS_SUCCESS;
+        PCUNICODE_STRING filename = WdfFileObjectGetFileName(file);
+        PAD_FILE_CONTEXT *f = PadFileContext(file);
+        DECLARE_CONST_UNICODE_STRING(path, L"\\xusb");
+        if (filename != NULL && filename->Length == 0) {
+            f->Control = TRUE;
+            status = STATUS_SUCCESS;
+        } else if (ctx->Xusb && filename != NULL && RtlEqualUnicodeString(filename, &path, TRUE)) {
+            f->Epoch = ctx->XusbEpoch;
+            status = STATUS_SUCCESS;
         }
     }
     WdfWaitLockRelease(ctx->Lock);
@@ -164,6 +176,9 @@ VOID PadClose(WDFFILEOBJECT file)
     if (ctx->Owner == file) {
         ctx->Owner = NULL;
         StopPad(device, ctx);
+    } else if (ctx->FeedbackOwner == file) {
+        ctx->FeedbackOwner = NULL;
+        RtlZeroMemory(&ctx->Feedback, sizeof(ctx->Feedback));
     }
     WdfWaitLockRelease(ctx->Lock);
 }
@@ -174,15 +189,21 @@ static NTSTATUS XusbIoctl(PAD_CONTEXT *ctx, WDFREQUEST request, size_t outLen,
     UCHAR reply[64], *buffer;
     unsigned int length;
     NTSTATUS status;
-    if (!ctx->Xusb) return STATUS_DEVICE_NOT_CONNECTED;
+    WDFFILEOBJECT file = WdfRequestGetFileObject(request);
+    if (!ctx->Xusb || file == NULL || PadFileContext(file)->Epoch != ctx->XusbEpoch)
+        return STATUS_DEVICE_NOT_CONNECTED;
     /* Only a bounded control packet, never an arbitrary write or pointer. */
     if (code == IF_XUSB_SET) {
         if (inLen != 5 || outLen != 0) return STATUS_INVALID_PARAMETER;
         status = WdfRequestRetrieveInputBuffer(request, 5, (PVOID *)&buffer, NULL);
         if (!NT_SUCCESS(status)) return status;
-        if (buffer[0] != 0) return STATUS_INVALID_PARAMETER;
-        if (buffer[4] == 1) { ctx->Led = buffer[1]; return STATUS_SUCCESS; }
-        return STATUS_NOT_SUPPORTED; /* rumble not yet implemented */
+        /* Don't re-arm rumble after the owner has stopped delivering reports. */
+        if (buffer[4] == 2 && KeQueryInterruptTime() - ctx->LastReport >= 10000000ULL)
+            return STATUS_DEVICE_NOT_READY;
+        if (IfXusbOutput(buffer, 5, &ctx->Led, &ctx->Feedback) == 0)
+            return STATUS_INVALID_PARAMETER;
+        if (buffer[4] == 2) ctx->FeedbackOwner = file;
+        return STATUS_SUCCESS;
     }
     if (inLen > 16) return STATUS_INVALID_PARAMETER;
     length = IfXusbReply(code, &ctx->Latest, ctx->Packet, ctx->Led, reply,
@@ -205,7 +226,8 @@ VOID PadIoctl(WDFQUEUE queue, WDFREQUEST request, size_t outLen, size_t inLen, U
     WdfWaitLockAcquire(ctx->Lock, NULL);
     if (ctx->Removing) {
         status = STATUS_DEVICE_NOT_CONNECTED;
-    } else if (!IsControl(WdfRequestGetFileObject(request))) {
+    } else if (WdfRequestGetFileObject(request) == NULL ||
+               !PadFileContext(WdfRequestGetFileObject(request))->Control) {
         status = XusbIoctl(ctx, request, outLen, inLen, code, &written);
     } else if (code == IF_PAD_IOCTL_VERSION && inLen == 0 && outLen == sizeof(ULONG)) {
         ULONG *version;
@@ -221,6 +243,17 @@ VOID PadIoctl(WDFQUEUE queue, WDFREQUEST request, size_t outLen, size_t inLen, U
         }
     } else if (ctx->Owner == NULL || ctx->Owner != WdfRequestGetFileObject(request)) {
         status = STATUS_ACCESS_DENIED;
+    } else if (code == IF_PAD_IOCTL_FEEDBACK && inLen == 0 && outLen == sizeof(IF_PAD_FEEDBACK)) {
+        IF_PAD_FEEDBACK *feedback;
+        status = WdfRequestRetrieveOutputBuffer(request, sizeof(*feedback), (PVOID *)&feedback, NULL);
+        if (NT_SUCCESS(status)) {
+            if (KeQueryInterruptTime() - ctx->LastReport >= 10000000ULL) {
+                RtlZeroMemory(&ctx->Feedback, sizeof(ctx->Feedback));
+                ctx->FeedbackOwner = NULL;
+            }
+            *feedback = ctx->Feedback;
+            written = sizeof(*feedback);
+        }
     } else if (code == IF_PAD_IOCTL_STOP && inLen == 0 && outLen == 0) {
         StopPad(device, ctx);
         ctx->Owner = NULL;
@@ -255,7 +288,11 @@ VOID PadWatchdog(WDFTIMER timer)
     /* If the client hangs, release all buttons and axes after 1 second. */
     if (!ctx->Removing && (ctx->Vhf != NULL || ctx->Xusb) && ctx->NeedsNeutral) {
         if (KeQueryInterruptTime() - ctx->LastReport >= 10000000ULL &&
-            NT_SUCCESS(Neutral(ctx))) ctx->NeedsNeutral = FALSE;
+            NT_SUCCESS(Neutral(ctx))) {
+            ctx->NeedsNeutral = FALSE;
+            RtlZeroMemory(&ctx->Feedback, sizeof(ctx->Feedback));
+            ctx->FeedbackOwner = NULL;
+        }
         else WdfTimerStart(timer, WDF_REL_TIMEOUT_IN_MS(250));
     }
     WdfWaitLockRelease(ctx->Lock);
@@ -276,7 +313,7 @@ VOID PadCleanup(WDFOBJECT object)
 NTSTATUS PadAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
 {
     WDFDEVICE device;
-    WDF_OBJECT_ATTRIBUTES attributes, child;
+    WDF_OBJECT_ATTRIBUTES attributes, child, fileAttributes;
     WDF_FILEOBJECT_CONFIG files;
     WDF_IO_QUEUE_CONFIG queue;
     WDF_TIMER_CONFIG timer;
@@ -296,7 +333,8 @@ NTSTATUS PadAdd(WDFDRIVER driver, PWDFDEVICE_INIT init)
     status = WdfDeviceInitAssignSDDLString(init, &sddl);
     if (!NT_SUCCESS(status)) return status;
     WDF_FILEOBJECT_CONFIG_INIT(&files, PadOpen, WDF_NO_EVENT_CALLBACK, PadClose);
-    WdfDeviceInitSetFileObjectConfig(init, &files, WDF_NO_OBJECT_ATTRIBUTES);
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&fileAttributes, PAD_FILE_CONTEXT);
+    WdfDeviceInitSetFileObjectConfig(init, &files, &fileAttributes);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, PAD_CONTEXT);
     attributes.ExecutionLevel = WdfExecutionLevelPassive;
     attributes.EvtCleanupCallback = PadCleanup;

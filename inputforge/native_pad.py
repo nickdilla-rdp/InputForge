@@ -1,6 +1,6 @@
 """Экспериментальный клиент InputForge Pad. Без DLL сторонних драйверов.
 
-Пока используется только из тестового инструмента, не из релизного интерфейса.
+Доступен в тестовом инструменте и изолированном режиме интерфейса.
 HID и экспериментальный XUSB — отдельные режимы; без подмены VID/PID.
 """
 import ctypes as c
@@ -9,7 +9,7 @@ import struct
 import sys
 import time
 
-ABI = 2
+ABI = 3
 DEVICE = r"\\.\Global\InputForgePad"
 DEVICE_TYPE = 0x8337
 
@@ -19,6 +19,7 @@ def _ctl(function, access):
 VERSION, START, REPORT, STOP = (_ctl(0x800, 1), _ctl(0x801, 2),
                                 _ctl(0x802, 2), _ctl(0x803, 2))
 START_XUSB = _ctl(0x804, 2)
+FEEDBACK = _ctl(0x805, 1)
 REPORT_FORMAT = struct.Struct("<BH BhhhhBB")
 BUTTONS = ("A", "B", "X", "Y", "LB", "RB", "Back", "Start", "LS", "RS",
            "Guide", "Touchpad", "Paddle1", "Paddle2", "Paddle3", "Paddle4")
@@ -83,7 +84,12 @@ class WindowsTransport:
 class NativePad:
     """Интерфейс send/close совместим с VirtualEngine; экспериментальные HID/XUSB-выходы."""
     kind = "hid"
-    feedback_state = (0, 0, None)
+    @property
+    def feedback_state(self):
+        if not self.active or self.closed or self.kind != "xbox":
+            return (0, 0, None)
+        large, small = struct.unpack("<BB", self.transport.call(FEEDBACK, size=2))
+        return (large * 257, small * 257, None)
 
     def __init__(self, transport=None, *, kind="hid"):
         if kind not in ("hid", "xbox"):
@@ -130,3 +136,41 @@ class NativePad:
         finally:
             self.active = False
             self.transport.close()
+
+def check_native_driver(transport_factory=WindowsTransport):
+    """Read ABI only; no gamepad is created or installed."""
+    transport = transport_factory()
+    try:
+        if transport.call(VERSION, size=4) != struct.pack("<I", ABI):
+            raise OSError("Несовместимая версия драйвера InputForge Pad")
+    finally:
+        transport.close()
+
+
+class NativeInputFence:
+    """Experimental lab: only original SDL instance IDs remain eligible.
+    Keep the fence across STOP and profile switching, including delayed PnP
+    removal. Reconnect devices by restarting the lab (never by slot reuse).
+    """
+    def __init__(self):
+        self.ids = None
+
+    def begin(self, devices, selected):
+        if selected != "keyboard" and not (
+            selected and selected.startswith("sdl:") and
+            any(d.id == selected for d in devices)
+        ):
+            raise OSError("Режим InputForge Pad: выберите один физический SDL2-контроллер или клавиатуру. Резервные входы и объединение пока не поддерживаются.")
+        if self.ids is None:
+            self.ids = frozenset(d.id for d in devices if d.id.startswith("sdl:"))
+        if selected != "keyboard" and selected not in self.ids:
+            raise OSError("Новый контроллер: перезапустите тестовый сеанс InputForge.")
+
+    def allows(self, device_id):
+        return self.ids is None or device_id in self.ids
+
+def native_virtual_device(kind, factory=NativePad):
+    """No silent fallback to another driver or to generic HID."""
+    if kind != "xbox":
+        raise OSError("InputForge Pad поддерживает пока только экспериментальный Xbox/XUSB. DualShock 4 не реализован.")
+    return factory(kind="xbox")

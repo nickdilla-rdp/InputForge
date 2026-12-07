@@ -166,12 +166,13 @@ class SDL:
     def error(self):return (self.GetError() or b"SDL2").decode("utf-8","replace")
     def pump(self):
         self.PumpEvents();self.JoystickUpdate();self.FlushEvents(0x600,0x65f)
-    def scan(self):
+    def scan(self, allowed_ids=None):
         self.pump();found=[]
         for index in range(max(0,self.NumJoysticks())):
             id=self.JoystickGetDeviceInstanceID(index)
             if id<0:continue
             key="sdl:"+str(id)
+            if allowed_ids is not None and key not in allowed_ids:continue
             if key not in self.opened:
                 controller=self.GameControllerOpen(index) if self.IsGameController(index) else None
                 joy=self.GameControllerGetJoystick(controller) if controller else self.JoystickOpen(index)
@@ -292,7 +293,12 @@ class Controllers:
         except OSError:pass
         try:self.xinput=XInput()
         except OSError:pass
-    def scan(self):
+    def scan(self, allowed_ids=None):
+        if allowed_ids is not None:
+            # During the native-driver lab never open newly enumerated SDL devices
+            # and never fall back to reusable XInput/WinMM slot numbers.
+            self.devices=self.sdl.scan(allowed_ids) if self.sdl else []
+            return self.devices
         devices=self.sdl.scan() if self.sdl else []
         if not devices and self.xinput:
             devices=[Device(f"xinput:{i}",f"Xbox / XInput {i+1}","xbox","XInput",f"xinput:{i}",True) for i in range(4) if self.xinput.read(i) is not None]

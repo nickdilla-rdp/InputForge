@@ -41,6 +41,21 @@ static unsigned short IfXboxButtons(const IF_PAD_REPORT *report)
     return mask;
 }
 
+/* XUSB output packet, exactly {slot, led, large, small, command}.
+ * Failed decoding must not modify the current motor/LED state. */
+static int IfXusbOutput(const unsigned char *in, unsigned int size,
+                         unsigned char *led, IF_PAD_FEEDBACK *feedback)
+{
+    if (size != 5 || in[0] != 0) return 0;
+    if (in[4] == 1) { *led = in[1]; return 1; }
+    if (in[4] == 2) {
+        feedback->large = in[2];
+        feedback->small = in[3];
+        return 2;
+    }
+    return 0;
+}
+
 /* Returns exact reply length, or zero for unsupported/short requests.
  * All bytes initialized before publication; caller validates request size.
  */
@@ -82,14 +97,15 @@ static unsigned int IfXusbReply(unsigned long code, const IF_PAD_REPORT *report,
             IfPut16(out + 19, (unsigned short)report->rx);
             IfPut16(out + 21, (unsigned short)(-report->ry));
         } else {
-            /* Gamepad subtype. No voice/plug-in/force-feedback flag;
-             * feedback is experimental and not advertised yet. */
+            /* Gamepad subtype with two rumble motors, no voice/plug-in flags. */
             out[3] = 1;
             base = size == 36 ? 16 : 4;
-            if (size == 36) { out[2] = 1; IfPut16(out + 10, 0x0110); }
+            if (size == 36) { out[2] = 1; IfPut16(out + 4, 0x0001); IfPut16(out + 10, 0x0110); }
             IfPut16(out + base, 0xf7ff);
             out[base + 2] = out[base + 3] = 255;
             for (i = 4; i < 12; i += 2) IfPut16(out + base + i, 0xffc0);
+            IfPut16(out + base + 12, 0xffff);
+            IfPut16(out + base + 14, 0xffff);
         }
     }
     return size;

@@ -12,10 +12,12 @@ def state(buttons=(), left=(0,0), right=(0,0), triggers=(0,0)):
 class Transport:
     def __init__(self, version=ABI, fail=None):
         self.version, self.fail, self.calls, self.closed = version, fail, [], False
+        self.feedback = bytes((128,255))
     def call(self, code, data=b"", size=0):
         self.calls.append((code,data,size))
         if code == self.fail:
             raise OSError("test")
+        if code == FEEDBACK:return self.feedback
         return struct.pack("<I",self.version) if code == VERSION else b""
     def close(self):
         self.closed = True
@@ -104,3 +106,62 @@ class PadTests(unittest.TestCase):
             p.close()
         self.assertEqual(t.calls[-1][0],STOP)
         self.assertTrue(t.closed)
+
+    def test_feedback_and_stop(self):
+        t = Transport()
+        p = NativePad(t, kind="xbox")
+        self.assertEqual(p.feedback_state, (128*257,65535,None))
+        self.assertEqual(t.calls[-1], (FEEDBACK,b"",2))
+        t.feedback = bytes((0,0))
+        self.assertEqual(p.feedback_state, (0,0,None))
+        p.close()
+        n = len(t.calls)
+        self.assertEqual(p.feedback_state, (0,0,None))
+        self.assertEqual(len(t.calls),n)
+
+    def test_hid_has_no_feedback(self):
+        t = Transport()
+        p = NativePad(t)
+        self.assertEqual(p.feedback_state, (0,0,None))
+        self.assertNotIn(FEEDBACK,[call[0] for call in t.calls])
+        p.close()
+
+    def test_driver_probe_does_not_start(self):
+        t = Transport()
+        check_native_driver(lambda:t)
+        self.assertEqual(t.calls,[(VERSION,b"",4)])
+        self.assertTrue(t.closed)
+        t = Transport(ABI-1)
+        with self.assertRaises(OSError):
+            check_native_driver(lambda:t)
+        self.assertTrue(t.closed)
+
+    def test_fence_persists_across_profile_switch(self):
+        fence = NativeInputFence()
+        original = [SimpleNamespace(id="sdl:3"),SimpleNamespace(id="xinput:0")]
+        fence.begin(original,"sdl:3")
+        self.assertTrue(fence.allows("sdl:3"))
+        self.assertFalse(fence.allows("xinput:0"))
+        self.assertFalse(fence.allows("sdl:4"))
+        with self.assertRaises(OSError):
+            fence.begin(original+[SimpleNamespace(id="sdl:4")],"sdl:4")
+        fence.begin(original,"sdl:3")
+        self.assertFalse(fence.allows("sdl:4"))
+
+    def test_fence_keyboard_and_reusable_slot(self):
+        f = NativeInputFence()
+        devices = [SimpleNamespace(id="xinput:0")]
+        with self.assertRaises(OSError):
+            f.begin(devices,"xinput:0")
+        self.assertIsNone(f.ids)
+        f.begin(devices,"keyboard")
+        self.assertEqual(f.ids,frozenset())
+        self.assertFalse(f.allows("xinput:0"))
+
+    def test_native_factory_no_fallback(self):
+        with self.assertRaises(OSError):
+            native_virtual_device("ds4", lambda **kw:self.fail("unexpected factory"))
+        t = Transport()
+        p = native_virtual_device("xbox",lambda **kw:NativePad(t,**kw))
+        self.assertEqual(p.kind,"xbox")
+        p.close()

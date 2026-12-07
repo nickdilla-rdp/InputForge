@@ -25,6 +25,7 @@ from .calibration import Calibration
 from .padart import PS_POS
 from .virtual import VirtualDevice, VirtualEngine, virtual_binding, load_client, DRIVER_URL, DRIVER_INSTALLER, DriverError, check_driver
 from .keyboard_input import KeyboardSource
+from .native_pad import NativeInputFence, check_native_driver, native_virtual_device
 from .sequences import SequenceDialog
 from .multi import MultiEngine
 from .hiding import Hiding, find_cli, DOCS as HIDHIDE_DOCS
@@ -329,9 +330,9 @@ class NativeInputFilter(QAbstractNativeEventFilter):
         return False,0
 
 class App(QMainWindow):
-    def __init__(self,smoke=False,start_at_login=False):
-        super().__init__();self.smoke=smoke;self.start_at_login=start_at_login;self.exit_requested=False;self.auto_resume=False;self.auto_retry_at=0.;self.feedback_at=0.;self.feedback_color=None;self.rumble_keys=set();self.multi_profiles={};self.multi_colors={};self.temp=tempfile.TemporaryDirectory() if smoke else None
-        self.directory=Path(self.temp.name if smoke else os.environ.get("LOCALAPPDATA",str(Path.home()))) / "InputForge"
+    def __init__(self,smoke=False,start_at_login=False,native_lab=False):
+        super().__init__();self.smoke=smoke;self.native_lab=native_lab;self.native_fence=NativeInputFence();self.start_at_login=start_at_login and not native_lab;self.exit_requested=False;self.auto_resume=False;self.auto_retry_at=0.;self.feedback_at=0.;self.feedback_color=None;self.rumble_keys=set();self.multi_profiles={};self.multi_colors={};self.temp=tempfile.TemporaryDirectory() if smoke or native_lab else None
+        self.directory=Path(self.temp.name if self.temp else os.environ.get("LOCALAPPDATA",str(Path.home()))) / "InputForge"
         self.load_error="";self.hiding=Hiding(self.directory)
         if self.hiding.path.exists():
             try:self.hiding.restore()
@@ -346,7 +347,7 @@ class App(QMainWindow):
         try:self.keyboard_source=KeyboardSource()
         except OSError:pass
         self.input=Controllers(self.directory);self.family="generic";self.devices=[];self.last_scan=0.;self.selected_device=None
-        self.setWindowTitle(f"InputForge · Студия управления — {__version__}");self.setWindowIcon(QIcon(str(ASSETS/"inputforge.ico")))
+        self.setWindowTitle(f"InputForge · Студия управления — {__version__}"+(" · Лаборатория драйвера" if self.native_lab else ""));self.setWindowIcon(QIcon(str(ASSETS/"inputforge.ico")))
         screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1360,screen.width()-38),min(840,screen.height()-50));self.setMinimumSize(850,610)
         root=QWidget();self.setCentralWidget(root);shell=layout(root,0,0,True)
         side=QFrame();side.setObjectName("sidebar");side.setFixedWidth(175);shell.addWidget(side);s=layout(side,15,9)
@@ -556,6 +557,13 @@ class App(QMainWindow):
             self.syncing=False;self.render_target();self.edit()
         dialog.deleteLater()
     def refresh_driver(self,*_):
+        if self.native_lab:
+            try:check_native_driver()
+            except OSError as exc:
+                self.driver_status.setText("InputForge Pad недоступен: "+str(exc))
+                return False
+            self.driver_status.setText("● InputForge Pad ABI совместим. Распознавание XUSB проверяется отдельно.")
+            return True
         try:check_driver()
         except (OSError,AttributeError) as exc:
             self.driver_status.setText(str(exc))
@@ -565,11 +573,13 @@ class App(QMainWindow):
         return True
 
     def driver_failure(self,exc):
+        if self.native_lab:return
         if isinstance(exc,DriverError):
             self.driver_status.setText(str(exc))
             self.driver_help.show()
 
     def show_driver(self,*_):
+        if self.native_lab:return
         dialog=QDialog(self);dialog.setWindowTitle("Виртуальный геймпад · ViGEmBus");dialog.setMinimumWidth(430);l=layout(dialog,20,12)
         l.addWidget(label("Драйвер виртуального Xbox / DualShock","heading",True))
         status=label("","accent",True);l.addWidget(status)
@@ -866,7 +876,7 @@ class App(QMainWindow):
     def build_settings(self):
         p=QWidget();l=layout(p);self.pages.addWidget(p);w,c=card();l.addWidget(scroll(w))
         c.addWidget(label("Обновления InputForge","heading"));c.addWidget(label(f"Установленная версия: {__version__}. Обновления загружаются из официального GitHub, профили сохраняются.","muted",True))
-        self.update_btn=button("Проверить обновления",self.check_update,"primary");c.addWidget(self.update_btn)
+        self.update_btn=button("Проверить обновления",self.check_update,"primary");self.update_btn.setEnabled(not self.native_lab);c.addWidget(self.update_btn)
         c.addSpacing(10);c.addWidget(label("Автопереключение","heading"))
         self.auto_profiles=QCheckBox("Автоматически включать привязанный профиль при смене активной игры")
         try:self.auto_profiles.setChecked(bool(json.loads((self.directory/"settings.json").read_text(encoding="utf-8")).get("auto_profiles",False)))
@@ -874,8 +884,8 @@ class App(QMainWindow):
         self.auto_profiles.toggled.connect(self.save_settings);c.addWidget(self.auto_profiles)
         c.addSpacing(10);c.addWidget(label("Запуск и системный трей","heading"))
         self.launch_at_login=QCheckBox("Запускать InputForge вместе с Windows")
-        self.launch_at_login.setChecked(startup.enabled() if not self.smoke else False)
-        self.launch_at_login.setEnabled(sys.platform=="win32");self.launch_at_login.toggled.connect(self.change_startup);c.addWidget(self.launch_at_login)
+        self.launch_at_login.setChecked(startup.enabled() if not self.smoke and not self.native_lab else False)
+        self.launch_at_login.setEnabled(sys.platform=="win32" and not self.native_lab);self.launch_at_login.toggled.connect(self.change_startup);c.addWidget(self.launch_at_login)
         self.activate_at_login=QCheckBox("При автозапуске активировать последнюю раскладку")
         self.close_to_tray=QCheckBox("При закрытии сворачивать в системный трей")
         settings={}
@@ -886,13 +896,17 @@ class App(QMainWindow):
         self.activate_at_login.toggled.connect(self.save_settings);self.close_to_tray.toggled.connect(self.save_settings)
         self.activate_at_login.setEnabled(self.launch_at_login.isChecked());c.addWidget(self.activate_at_login);c.addWidget(self.close_to_tray)
         c.addWidget(label("Автозапуск ждёт подключения контроллера. Кнопка «Выход» в трее полностью останавливает программу.","muted",True))
-        c.addSpacing(10);c.addWidget(label("Виртуальный геймпад · ViGEmBus","heading"))
+        c.addSpacing(10);c.addWidget(label("Виртуальный геймпад · InputForge Pad" if self.native_lab else "Виртуальный геймпад · ViGEmBus","heading"))
+        if self.native_lab:c.addWidget(label("Лабораторный режим. Только Xbox/XUSB и один исходный SDL2-геймпад или клавиатура. Профили временные. Новые устройства после активации игнорируются до перезапуска. Драйвер не устанавливается автоматически.","muted",True))
         self.driver_status=label("Нажмите «Проверить драйвер», чтобы проверить доступность виртуального выхода.","muted",True);c.addWidget(self.driver_status)
-        drow=row();drow.addWidget(button("Проверить драйвер",self.refresh_driver));drow.addWidget(button("Установка драйвера…",self.show_driver));c.addLayout(drow)
-        c.addSpacing(10);c.addWidget(label("Исходный контроллер · экспериментально","heading"))
-        self.hiding_info=label("","muted",True);c.addWidget(self.hiding_info);self.refresh_hiding()
-        hrow=row();hrow.addWidget(button("Скрыть физический геймпад…",self.configure_hiding));hrow.addWidget(button("Восстановить устройства",self.restore_hiding));c.addLayout(hrow)
-        c.addWidget(button("Официальная документация HidHide",lambda:webbrowser.open(HIDHIDE_DOCS)))
+        drow=row();drow.addWidget(button("Проверить драйвер",self.refresh_driver))
+        if not self.native_lab:drow.addWidget(button("Установка драйвера…",self.show_driver))
+        c.addLayout(drow)
+        if not self.native_lab:
+            c.addSpacing(10);c.addWidget(label("Исходный контроллер · экспериментально","heading"))
+            self.hiding_info=label("","muted",True);c.addWidget(self.hiding_info);self.refresh_hiding()
+            hrow=row();hrow.addWidget(button("Скрыть физический геймпад…",self.configure_hiding));hrow.addWidget(button("Восстановить устройства",self.restore_hiding));c.addLayout(hrow)
+            c.addWidget(button("Официальная документация HidHide",lambda:webbrowser.open(HIDHIDE_DOCS)))
         c.addWidget(label("Привязки задаются в «Мои профили». Работает только после активации раскладки, не запускает игры.","muted",True));c.addSpacing(8);c.addWidget(label("О программе","heading"));c.addWidget(label("Русский язык · Windows 10/11 · бесплатный открытый код. Поддержка SDL2 (включая PlayStation, Xbox и совместимые HID-геймпады), резерв WinMM/XInput. Вывод клавиатуры и мыши.","muted",True))
         c.addWidget(button("Открыть релизы в браузере",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/releases")));c.addWidget(button("Открыть страницу проекта",lambda:webbrowser.open(f"https://github.com/{updater.REPO}")));c.addWidget(button("Лицензии и исходный код Qt",lambda:webbrowser.open(f"https://github.com/{updater.REPO}/blob/main/licenses/NOTICE.md")));c.addStretch()
     def refresh_hiding(self):
@@ -901,6 +915,7 @@ class App(QMainWindow):
         elif find_cli():self.hiding_info.setText("HidHide обнаружен. Выберите физический игровой HID-контроллер. Не выбирайте виртуальный выход.")
         else:self.hiding_info.setText("Необязательный драйвер HidHide не обнаружен. Без него программы могут видеть и физический, и виртуальный контроллер.")
     def configure_hiding(self):
+        if self.native_lab:return
         if not getattr(sys,"frozen",False):QMessageBox.information(self,"HidHide","Скрытие доступно только из собранного EXE, чтобы не разрешать доступ всем Python-приложениям.");return
         if self.hiding.path.exists():QMessageBox.information(self,"HidHide","Сначала восстановите текущий сеанс скрытия.");return
         if not find_cli():
@@ -949,6 +964,7 @@ class App(QMainWindow):
             self.multi_profiles.update({k:c.currentData() for k,c in fields.items()});self.save_settings();self.note.setText("Профили устройств сохранены.")
         dialog.deleteLater()
     def make_multi(self):
+        if self.native_lab:raise OSError("В лаборатории InputForge Pad доступен только один исходный контроллер.")
         assignments={d.id:pid for d,key in self.multi_sources() if (pid:=self.multi_profiles.get(key,self.library.active)) in self.library.items}
         if not assignments:raise OSError("Назначьте хотя бы один профиль в «Диагностике».")
         self.virtual_source_ids=set(d.id for d in self.physical_devices())
@@ -1030,17 +1046,18 @@ class App(QMainWindow):
         if key=="keyboard":
             active_profile=self.engine.profile if self.running and self.engine else self.profile
             return self.keyboard_source.read(active_profile) if self.keyboard_source else None
+        if self.native_lab and self.native_fence.ids is not None and not self.native_fence.allows(key):return None
         if key in ("combined","multi"):
             return merge_states(self.input.read(d.id) for d in self.input.devices if self.virtual_source_ids is None or d.id in self.virtual_source_ids)
         return self.input.read(key)
     def refresh_devices(self,*_):
         self.last_scan=time.monotonic()
-        try:devices=self.input.scan()
+        try:devices=self.input.scan(self.native_fence.ids) if self.native_lab and self.native_fence.ids is not None else self.input.scan()
         except (OSError,ValueError) as exc:self.note.setText("Не удалось обнаружить устройства: "+str(exc));return
         if self.virtual_source_ids is not None:devices=[d for d in devices if d.id in self.virtual_source_ids]
         count=len(devices);old_choice=self.slot.currentData()
-        if count>=2 or (count and old_choice=="combined"):devices=devices+[self.selected_input("combined")]
-        if count>=2 or (count and old_choice=="multi"):devices=devices+[self.selected_input("multi")]
+        if not self.native_lab and (count>=2 or (count and old_choice=="combined")):devices=devices+[self.selected_input("combined")]
+        if not self.native_lab and (count>=2 or (count and old_choice=="multi")):devices=devices+[self.selected_input("multi")]
         if self.keyboard_source:devices=devices+[self.selected_input("keyboard")]
         if devices==self.devices:return
         old=self.slot.currentData();self.devices=devices
@@ -1080,11 +1097,14 @@ class App(QMainWindow):
         if profile.output_mode=="keyboard":
             if is_keyboard:raise OSError("Для клавиатуры и мыши как входа выберите виртуальный геймпад, чтобы избежать обратной связи.")
             return Engine(output_device or SendOutput(),copy.deepcopy(profile),wait_neutral=wait_neutral)
+        if self.native_lab:
+            if profile.output_mode!="xbox":raise OSError("В лаборатории InputForge Pad пока поддерживается только виртуальный Xbox.")
+            self.native_fence.begin(self.input.devices,self.slot.currentData())
         # Запоминаем физические ID до подключения собственного виртуального выхода.
         self.virtual_source_ids=set(d.id for d in self.devices)
         device=None
         try:
-            device=output_device or VirtualDevice(profile.output_mode)
+            device=output_device or (native_virtual_device(profile.output_mode) if self.native_lab else VirtualDevice(profile.output_mode))
             if is_keyboard and profile.mouse_to_stick:self.keyboard_source.start(int(self.winId()))
             elif self.keyboard_source:self.keyboard_source.stop()
             return VirtualEngine(device,copy.deepcopy(profile),wait_neutral=wait_neutral)
@@ -1274,7 +1294,7 @@ def main():
     if not primary:
         if "--startup" not in sys.argv:startup.wake_existing()
         return
-    win=App(smoke,start_at_login="--startup" in sys.argv)
+    win=App(smoke,start_at_login="--startup" in sys.argv,native_lab="--native-driver-lab" in sys.argv and not smoke)
     if win.start_at_login and not smoke:
         if win.tray:win.hide_to_tray()
         else:win.show()
@@ -1375,6 +1395,30 @@ def main():
                     ps=replace(d,name="Wireless Controller (тест)",family="ps")
                     sdl.opened[key]=(ps,joy,pad);win.refresh_devices();win.slot.setCurrentIndex(win.slot.findData(key))
                     win.slot_changed();assert win.family=="ps";assert "A" in win.input.read(key).buttons
+                    # The native lab must use the existing Xbox profile, with no
+                    # ViGEm fallback, and preserve its source fence after STOP.
+                    win.native_lab=True
+                    class NativeStub:
+                        kind="xbox"
+                        feedback_state=(32768,65535,None)
+                        def send(self,state):self.last=state
+                        def close(self):self.closed=True
+                    lab_pad=NativeStub()
+                    try:
+                        with patch(__name__+".native_virtual_device",return_value=lab_pad) as factory:
+                            e=win.make_engine(copy.deepcopy(win.library.items[GAME_ID]))
+                            factory.assert_called_once_with("xbox")
+                            e.tick(State(frozenset(("A",)),right=(0,1)),0)
+                            assert lab_pad.last.buttons==frozenset(("A",)) and lab_pad.last.right==(0,1)
+                            win.engine=e;win.feedback_at=0
+                            with patch.object(win,"send_feedback") as feedback:
+                                win.game_feedback(1)
+                                feedback.assert_called_once_with(rumble=(32768,65535,400))
+                            win.stop()
+                            assert lab_pad.closed and win.native_fence.ids==frozenset((key,))
+                    finally:
+                        win.native_lab=False;win.native_fence=NativeInputFence()
+                        win.stop()
                     win.tick();win.select("A");app.processEvents()
                     if "--screenshot" in sys.argv:
                         assert win.grab().save(str(Path(sys.argv[sys.argv.index("--screenshot")+1]).with_name("InputForge-playstation-small.png")))
