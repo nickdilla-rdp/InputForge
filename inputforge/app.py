@@ -572,6 +572,14 @@ class App(QMainWindow):
         self.driver_help.hide()
         return True
 
+    def refresh_native_status(self,*_):
+        try:check_native_driver()
+        except OSError:
+            self.native_status.setText("Собственный InputForge Pad недоступен. Подписанный системный драйвер пока не включён в установщик.")
+            return False
+        self.native_status.setText("Драйвер найден, ABI совместим. Использование XUSB остаётся лабораторным до проверки на Windows.")
+        return True
+
     def driver_failure(self,exc):
         if self.native_lab:return
         if isinstance(exc,DriverError):
@@ -902,6 +910,10 @@ class App(QMainWindow):
         drow=row();drow.addWidget(button("Проверить драйвер",self.refresh_driver))
         if not self.native_lab:drow.addWidget(button("Установка драйвера…",self.show_driver))
         c.addLayout(drow)
+        if not self.native_lab:
+            c.addSpacing(10);c.addWidget(label("InputForge Pad · собственный драйвер","heading"))
+            self.native_status=label("Разработка: драйвер пока не входит в этот установщик. Обычный режим работает без него.","muted",True);c.addWidget(self.native_status)
+            c.addWidget(button("Проверить InputForge Pad",self.refresh_native_status))
         if not self.native_lab:
             c.addSpacing(10);c.addWidget(label("Исходный контроллер · экспериментально","heading"))
             self.hiding_info=label("","muted",True);c.addWidget(self.hiding_info);self.refresh_hiding()

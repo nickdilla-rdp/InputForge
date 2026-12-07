@@ -85,3 +85,19 @@ msbuild InputForgePad.vcxproj /t:Build /p:Configuration=Release /p:Platform=x64 
 - [Microsoft: Virtual HID Framework](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/virtual-hid-framework--vhf-)
 - [Microsoft: XInput и DirectInput](https://learn.microsoft.com/en-us/windows/win32/xinput/directinput-and-xusb-devices)
 - [Microsoft: требования подписи ядра](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-)
+
+
+## Подготовка выпуска
+
+`Test-SignedPackage.ps1` — проверка каталога по системной политике подписи
+драйверов, принадлежности SYS/INF каталогу и трёх SHA-256 из независимо
+проверенного манифеста. Не создаёт устройство, не устанавливает пакет и
+не изменяет настройки Windows. Нельзя генерировать манифест из произвольного
+пакета, который требуется проверить: хеши фиксируются после получения и
+проверки официально подписанных файлов.
+
+Ветка выдаёт только предварительный установщик приложения 0.7.5 без
+драйверов. Для полноценного пакета требуется получить подписанный Microsoft
+комплект и пройти тесты VM, затем реализовать и проверить установку,
+обновление и удаление собственного PnP-устройства. До этого этапа не включать
+SYS в пользовательский установщик. Релизный workflow остаётся выключен.

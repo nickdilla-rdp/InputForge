@@ -127,8 +127,30 @@ jobs:
       - name: Контрольные суммы тестовой сборки
         shell: pwsh
         run: Get-FileHash dist/InputForge.exe,dist/InputForge-Setup-*-x64.exe -Algorithm SHA256 | Format-List
-      # Исполняемые файлы остаются на изолированной CI-машине до завершения
-      # расследования; результаты и исходный код доступны для проверки.
+      # Выдача только проверенного установщика приложения по запросу владельца.
+      # Не публикует релиз и не выдаёт неподписанный драйвер.
+      - name: Подготовить проверяемый установщик без драйверов
+        if: github.ref == 'refs/heads/native-driver' && github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = @(Get-ChildItem dist/InputForge-Setup-*-x64.exe -File)
+          if ($setup.Count -ne 1) { throw "Ожидался один установщик" }
+          New-Item -ItemType Directory -Force deliverable | Out-Null
+          Copy-Item $setup[0].FullName deliverable
+          $copied = Join-Path deliverable $setup[0].Name
+          $hash = (Get-FileHash -Algorithm SHA256 $setup[0].FullName).Hash.ToLowerInvariant()
+          if ((Get-FileHash -Algorithm SHA256 $copied).Hash.ToLowerInvariant() -ne $hash) { throw "Копия изменилась" }
+          "$hash  $($setup[0].Name)" | Set-Content -Encoding ascii deliverable/SHA256SUMS.txt
+          Copy-Item installer/PreviewNotice.txt deliverable/README.txt
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/native-driver' && github.event_name == 'push'
+        with:
+          name: InputForge-0.7.5-application-only
+          path: deliverable/*
+          if-no-files-found: error
+          retention-days: 30
+      # Публичное распространение по-прежнему остановлено; SYS/CAT/INF не выдаются.
   release:
     if: false # Пауза публикации до завершения проверки инцидента 0.7.3.
     needs: build

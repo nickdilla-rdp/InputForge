@@ -1,6 +1,6 @@
 #define AppName "InputForge"
 #ifndef AppVersion
-  #define AppVersion "0.7.4"
+  #define AppVersion "0.7.5"
 #endif
 #define AppExeName "InputForge.exe"
 [Setup]
@@ -30,6 +30,7 @@ WizardStyle=modern
 WizardImageFile=..\assets\wizard.bmp
 WizardSmallImageFile=..\assets\wizard-small.bmp
 LicenseFile=..\LICENSE
+InfoBeforeFile=PreviewNotice.txt
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\{#AppExeName}
