@@ -1335,6 +1335,12 @@ def main():
                     assert "не обнаружен" in win.driver_status.text()
                 with patch(__name__+".check_driver"):
                     assert win.refresh_driver() and win.driver_help.isHidden()
+                with patch(__name__+".check_native_driver",side_effect=OSError("mock unavailable")):
+                    assert not win.refresh_native_status()
+                    assert "не включён" in win.native_status.text()
+                with patch(__name__+".check_native_driver"):
+                    assert win.refresh_native_status()
+                    assert "ABI совместим" in win.native_status.text()
                 assert win.library.items[GAME_ID].virtual_bindings["Touchpad"].profile_id==MAIN_ID
                 assert win.close_to_tray.isChecked()
                 if sys.platform=="win32":
