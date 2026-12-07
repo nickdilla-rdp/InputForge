@@ -1,0 +1,65 @@
+import struct
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from inputforge.native_pad import *
+
+def state(buttons=(), left=(0,0), right=(0,0), triggers=(0,0)):
+    return SimpleNamespace(buttons=frozenset(buttons), left=left, right=right, triggers=triggers)
+
+class Transport:
+    def __init__(self, version=ABI, fail=None):
+        self.version, self.fail, self.calls, self.closed = version, fail, [], False
+    def call(self, code, data=b"", size=0):
+        self.calls.append((code,data,size))
+        if code == self.fail:
+            raise OSError("test")
+        return struct.pack("<I",self.version) if code == VERSION else b""
+    def close(self):
+        self.closed = True
+
+class PadTests(unittest.TestCase):
+    def test_neutral(self):
+        self.assertEqual(len(NEUTRAL),14)
+        self.assertEqual(encode_report(state()),NEUTRAL)
+    def test_axes_buttons_and_hat(self):
+        r = encode_report(state(("A","RB","Touchpad","D-pad Up","D-pad Right"),
+                                (-1,1),(1,-1),(.5,1)))
+        self.assertEqual(REPORT_FORMAT.unpack(r),(1,1|32|2048,1,-32767,-32767,32767,32767,128,255))
+    def test_opposites_and_clamping(self):
+        r = encode_report(state(("D-pad Left","D-pad Right"),(2,-2),triggers=(-1,2)))
+        self.assertEqual(REPORT_FORMAT.unpack(r),(1,0,8,32767,32767,0,0,0,255))
+        with self.assertRaises(ValueError):
+            encode_report(state(left=(float("nan"),0)))
+    def test_ioctl_codes(self):
+        self.assertEqual((VERSION,START,REPORT,STOP),(0x83376000,0x8337A004,0x8337A008,0x8337A00C))
+    def test_session_and_keepalive(self):
+        t = Transport()
+        with patch("inputforge.native_pad.time.monotonic",side_effect=[0,.1,.3,.3]):
+            p = NativePad(t)
+            p.send(state())
+            p.send(state())
+        p.close()
+        p.close()
+        self.assertTrue(t.closed)
+        self.assertEqual([c[0] for c in t.calls],[VERSION,START,REPORT,REPORT,REPORT,STOP])
+        self.assertEqual(t.calls[-2][1],NEUTRAL)
+    def test_version_mismatch(self):
+        t = Transport(2)
+        with self.assertRaises(OSError):
+            NativePad(t)
+        self.assertTrue(t.closed)
+        self.assertEqual([c[0] for c in t.calls],[VERSION])
+    def test_start_failure(self):
+        t = Transport(fail=START)
+        with self.assertRaises(OSError):
+            NativePad(t)
+        self.assertTrue(t.closed)
+    def test_close_failure_still_closes(self):
+        t = Transport()
+        p = NativePad(t)
+        t.fail = REPORT
+        with self.assertRaises(OSError):
+            p.close()
+        self.assertEqual(t.calls[-1][0],STOP)
+        self.assertTrue(t.closed)

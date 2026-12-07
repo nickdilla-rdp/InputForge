@@ -1,0 +1,40 @@
+name: InputForge Pad — сборка драйвера (без установки)
+on:
+  push:
+    paths:
+      - 'driver/**'
+      - 'inputforge/native_pad.py'
+      - 'tests/test_native_pad.py'
+      - '.github/workflows/native-driver.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Проверка протокола
+        run: python -m unittest discover -s tests -p test_native_pad.py -v
+      - uses: microsoft/setup-msbuild@v2
+      - name: Получение Microsoft WDK + SDK
+        working-directory: driver
+        shell: pwsh
+        run: |
+          nuget restore packages.config -PackagesDirectory packages -NonInteractive -Source https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE -ne 0) { throw "NuGet: $LASTEXITCODE" }
+      - name: Компиляция неподписанного x64
+        working-directory: driver
+        shell: pwsh
+        run: |
+          msbuild InputForgePad.vcxproj /t:Build /m /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off
+          if ($LASTEXITCODE -ne 0) { throw "MSBuild: $LASTEXITCODE" }
+          $driver = Get-Item out/InputForgePad.sys -ErrorAction Stop
+          Get-FileHash -Algorithm SHA256 $driver.FullName
+      # Намеренно без публикации/установки/запуска неподписанного драйвера.
