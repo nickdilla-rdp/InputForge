@@ -45,4 +45,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "MSBuild: $LASTEXITCODE" }
           $driver = Get-Item out/InputForgePad.sys -ErrorAction Stop
           Get-FileHash -Algorithm SHA256 $driver.FullName
+          Get-Item out/InputForgePad/InputForgePad.inf, out/InputForgePad/InputForgePad.sys, out/InputForgePad/InputForgePad.cat -ErrorAction Stop | Get-FileHash -Algorithm SHA256
       # Намеренно без публикации/установки/запуска неподписанного драйвера.
