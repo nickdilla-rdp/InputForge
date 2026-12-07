@@ -130,7 +130,7 @@ jobs:
       # Выдача только проверенного установщика приложения по запросу владельца.
       # Не публикует релиз и не выдаёт неподписанный драйвер.
       - name: Подготовить проверяемый установщик без драйверов
-        if: github.ref == 'refs/heads/native-driver' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/native-driver' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -144,7 +144,7 @@ jobs:
           "$hash  $($setup[0].Name)" | Set-Content -Encoding ascii deliverable/SHA256SUMS.txt
           Copy-Item installer/PreviewNotice.txt deliverable/README.txt
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/native-driver' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/native-driver' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         with:
           name: InputForge-0.7.5-application-only
           path: deliverable/*
