@@ -575,7 +575,7 @@ class App(QMainWindow):
     def refresh_native_status(self,*_):
         try:check_native_driver()
         except OSError:
-            self.native_status.setText("Собственный InputForge Pad недоступен. Подписанный системный драйвер пока не включён в установщик.")
+            self.native_status.setText("Собственный InputForge Pad недоступен. Подписанный системный драйвер пока не включён в установщик. Основной профиль (клавиатура и мышь) работает без него.")
             return False
         self.native_status.setText("Драйвер найден, ABI совместим. Использование XUSB остаётся лабораторным до проверки на Windows.")
         return True
