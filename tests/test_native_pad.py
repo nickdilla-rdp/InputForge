@@ -68,8 +68,25 @@ class PadTests(unittest.TestCase):
         self.assertTrue(t.closed)
         self.assertEqual([c[0] for c in t.calls],[VERSION,START,REPORT,REPORT,REPORT,STOP])
         self.assertEqual(t.calls[-2][1],NEUTRAL)
+    def test_xusb_is_explicit(self):
+        t = Transport()
+        p = NativePad(t, kind="xbox")
+        self.assertEqual(p.kind, "xbox")
+        self.assertEqual(t.calls[1], (START_XUSB, b"", 0))
+        p.close()
+        self.assertEqual(t.calls[-1][0], STOP)
+    def test_native_xbox_engine_remap(self):
+        from inputforge.core import Binding, Profile, State
+        from inputforge.virtual import VirtualEngine
+        t = Transport()
+        p = NativePad(t, kind="xbox")
+        engine = VirtualEngine(p, Profile(output_mode="xbox", virtual_bindings={"A": Binding("V:B")}))
+        engine.tick(State(frozenset(("A",)), right=(0, 1)), 0)
+        self.assertEqual(t.calls[-1][1], encode_report(state(("B",), right=(0, 1))))
+        engine.close()
+        self.assertTrue(t.closed)
     def test_version_mismatch(self):
-        t = Transport(2)
+        t = Transport(ABI + 1)
         with self.assertRaises(OSError):
             NativePad(t)
         self.assertTrue(t.closed)

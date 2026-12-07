@@ -1,7 +1,7 @@
 """Экспериментальный клиент InputForge Pad. Без DLL сторонних драйверов.
 
 Пока используется только из тестового инструмента, не из релизного интерфейса.
-HID-выход не является XInput и не притворяется устройством Xbox/PlayStation.
+HID и экспериментальный XUSB — отдельные режимы; без подмены VID/PID.
 """
 import ctypes as c
 import math
@@ -9,7 +9,7 @@ import struct
 import sys
 import time
 
-ABI = 1
+ABI = 2
 DEVICE = r"\\.\Global\InputForgePad"
 DEVICE_TYPE = 0x8337
 
@@ -18,6 +18,7 @@ def _ctl(function, access):
 
 VERSION, START, REPORT, STOP = (_ctl(0x800, 1), _ctl(0x801, 2),
                                 _ctl(0x802, 2), _ctl(0x803, 2))
+START_XUSB = _ctl(0x804, 2)
 REPORT_FORMAT = struct.Struct("<BH BhhhhBB")
 BUTTONS = ("A", "B", "X", "Y", "LB", "RB", "Back", "Start", "LS", "RS",
            "Guide", "Touchpad", "Paddle1", "Paddle2", "Paddle3", "Paddle4")
@@ -56,7 +57,7 @@ class WindowsTransport:
         k.DeviceIoControl.restype = w.BOOL
         k.CloseHandle.argtypes = [w.HANDLE]
         k.CloseHandle.restype = w.BOOL
-        self.handle = k.CreateFileW(DEVICE, 0xC0000000, 0, None, 3, 0, None)
+        self.handle = k.CreateFileW(DEVICE, 0xC0000000, 3, None, 3, 0, None)
         if self.handle == c.c_void_p(-1).value or self.handle is None:
             raise c.WinError(c.get_last_error())
 
@@ -80,11 +81,14 @@ class WindowsTransport:
                 raise c.WinError(c.get_last_error())
 
 class NativePad:
-    """Интерфейс send/close совместим с VirtualEngine; пока один HID-выход."""
+    """Интерфейс send/close совместим с VirtualEngine; экспериментальные HID/XUSB-выходы."""
     kind = "hid"
     feedback_state = (0, 0, None)
 
-    def __init__(self, transport=None):
+    def __init__(self, transport=None, *, kind="hid"):
+        if kind not in ("hid", "xbox"):
+            raise ValueError("Неизвестный тип InputForge Pad")
+        self.kind = kind
         self.transport = transport if transport is not None else WindowsTransport()
         self.active = False
         self.closed = False
@@ -93,7 +97,7 @@ class NativePad:
         try:
             if self.transport.call(VERSION, size=4) != struct.pack("<I", ABI):
                 raise OSError("Несовместимая версия драйвера InputForge Pad")
-            self.transport.call(START)
+            self.transport.call(START_XUSB if kind == "xbox" else START)
             self.active = True
             self._send(NEUTRAL)
         except BaseException:

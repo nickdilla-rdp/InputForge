@@ -6,11 +6,23 @@ on:
       - 'inputforge/native_pad.py'
       - 'tests/test_native_pad.py'
       - 'tests/integration_native_pad_windows.py'
+      - 'tests/integration_native_xusb_windows.py'
+      - 'tests/xusb_wire_test.c'
       - '.github/workflows/native-driver.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  wire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Проверка формата XUSB и границ буфера
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined tests/xusb_wire_test.c -o xusb_wire_test
+          ./xusb_wire_test
   compile:
     runs-on: windows-2022
     timeout-minutes: 20
